@@ -54,6 +54,29 @@ npm install
 npm run build
 ```
 
+## Instalacion natural para IA en Windows
+
+Si una persona o una IA ya tiene este repositorio localmente, la forma mas simple de dejarlo instalable en Codex es:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-unity-mcp.ps1
+```
+
+Ese script:
+
+- ejecuta `npm install`
+- ejecuta `npm run build`
+- copia el plugin a `~/plugins/unity-mcp-server`
+- actualiza `~/.agents/plugins/marketplace.json`
+
+Con eso, un agente puede resolver la instalacion usando una sola orden natural despues de ubicar el repo.
+
+Si solo quieres refrescar la entrada del marketplace y el plugin ya esta construido:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-unity-mcp.ps1 -SkipNpmInstall -SkipBuild
+```
+
 ## Desarrollo
 
 ```bash

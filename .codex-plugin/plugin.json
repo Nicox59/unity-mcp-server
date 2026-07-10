@@ -1,0 +1,27 @@
+{
+  "name": "unity-mcp-server",
+  "version": "0.1.0",
+  "description": "Codex plugin that connects local Unity workflows to an MCP server.",
+  "author": {
+    "name": "Local developer"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Unity MCP Server",
+    "shortDescription": "Inspect and automate local Unity projects from Codex.",
+    "longDescription": "Adds Unity project inspection, scene authoring, XR wiring, Android and Quest workflows, and Unity Editor bridge operations to Codex through a local MCP server.",
+    "developerName": "Local developer",
+    "category": "Engineering",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Inspect the active Unity project and summarize the XR setup.",
+      "Create a simple XR-ready scene scaffold in the current Unity project.",
+      "Install the Unity bridge and report whether the live editor channel is available."
+    ],
+    "brandColor": "#1F8CFF"
+  }
+}
