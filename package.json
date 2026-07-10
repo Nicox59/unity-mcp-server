@@ -1,0 +1,32 @@
+{
+  "name": "unity-mcp-server",
+  "version": "0.1.0",
+  "description": "MCP server for working with local Unity projects",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "unity-mcp-server": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/index.ts",
+    "dev:live": "tsx src/index.ts --transport live",
+    "start": "node dist/index.js",
+    "start:live": "node dist/index.js --transport live"
+  },
+  "keywords": [
+    "mcp",
+    "unity",
+    "model-context-protocol"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.22.4",
+    "typescript": "^5.9.0"
+  }
+}

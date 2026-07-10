@@ -1,0 +1,19 @@
+{
+  "name": "com.codex.unity-vr-bridge",
+  "displayName": "Codex Unity VR Bridge",
+  "version": "0.22.3",
+  "unity": "2021.3",
+  "description": "Embedded Unity editor bridge for Codex MCP VR tooling.",
+  "keywords": [
+    "codex",
+    "mcp",
+    "unity",
+    "vr",
+    "xr",
+    "openxr",
+    "quest"
+  ],
+  "author": {
+    "name": "OpenAI Codex"
+  }
+}
