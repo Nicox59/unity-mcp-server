@@ -341,7 +341,7 @@ namespace Codex.UnityVrBridge.Editor
             return new CodexVrLiveStatus
             {
                 projectPath = projectPath,
-                bridgeVersion = "0.22.3",
+                bridgeVersion = "0.34.0",
                 port = activePort,
                 endpointUrl = "http://127.0.0.1:" + activePort + EndpointPath,
                 statusUrl = "http://127.0.0.1:" + activePort + StatusPath,

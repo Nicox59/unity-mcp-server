@@ -364,11 +364,20 @@ namespace Codex.UnityVrBridge.Editor
                 case "add_animator_state":
                     ApplyAddAnimatorState(scene, command, result);
                     break;
+                case "remove_animator_state":
+                    ApplyRemoveAnimatorState(scene, command, result);
+                    break;
                 case "add_animator_parameter":
                     ApplyAddAnimatorParameter(scene, command, result);
                     break;
+                case "remove_animator_parameter":
+                    ApplyRemoveAnimatorParameter(scene, command, result);
+                    break;
                 case "add_animator_transition":
                     ApplyAddAnimatorTransition(scene, command, result);
+                    break;
+                case "remove_animator_transition":
+                    ApplyRemoveAnimatorTransition(scene, command, result);
                     break;
                 case "assign_animator_controller":
                     ApplyAssignAnimatorController(scene, command, result);
@@ -429,6 +438,9 @@ namespace Codex.UnityVrBridge.Editor
                     break;
                 case "create_xr_grab_interactable":
                     ApplyCreateXrGrabInteractable(scene, command, result);
+                    break;
+                case "configure_xr_two_hand_grab":
+                    ApplyConfigureXrTwoHandGrab(scene, command, result);
                     break;
                 case "create_xr_socket_interactor":
                     ApplyCreateXrSocketInteractor(scene, command, result);
@@ -910,6 +922,77 @@ namespace Codex.UnityVrBridge.Editor
             result.changedObjectPath = assetPath;
         }
 
+        private static void ApplyRemoveAnimatorState(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
+        {
+            if (string.IsNullOrEmpty(command.animatorControllerAssetPath))
+            {
+                throw new InvalidOperationException("animatorControllerAssetPath is required.");
+            }
+            if (string.IsNullOrEmpty(command.stateName))
+            {
+                throw new InvalidOperationException("stateName is required.");
+            }
+
+            var assetPath = NormalizeAssetPath(command.animatorControllerAssetPath);
+            var controller = ResolveAnimatorControllerAsset(assetPath);
+            var stateMachine = GetAnimatorControllerBaseStateMachine(controller, ResolveAnimatorControllerType());
+            var state = FindAnimatorState(stateMachine, command.stateName);
+            if (state == null)
+            {
+                throw new InvalidOperationException("Animator state not found: " + command.stateName);
+            }
+
+            var remainingStates = GetAnimatorStates(stateMachine).Where(entry => !ReferenceEquals(entry, state)).ToArray();
+            if (remainingStates.Length == 0)
+            {
+                throw new InvalidOperationException("Cannot remove the only animator state. Add another state first.");
+            }
+            if (ReferenceEquals(GetAnimatorDefaultState(stateMachine), state))
+            {
+                SetAnimatorDefaultState(stateMachine, remainingStates[0]);
+            }
+            RemoveAnimatorState(stateMachine, state);
+
+            if (stateMachine is UnityEngine.Object stateMachineObject)
+            {
+                EditorUtility.SetDirty(stateMachineObject);
+            }
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            result.success = true;
+            result.message = "Removed animator state from controller.";
+            result.changedObjectPath = assetPath;
+        }
+
+        private static void ApplyRemoveAnimatorParameter(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
+        {
+            if (string.IsNullOrEmpty(command.animatorControllerAssetPath))
+            {
+                throw new InvalidOperationException("animatorControllerAssetPath is required.");
+            }
+            if (string.IsNullOrEmpty(command.parameterName))
+            {
+                throw new InvalidOperationException("parameterName is required.");
+            }
+
+            var assetPath = NormalizeAssetPath(command.animatorControllerAssetPath);
+            var controller = ResolveAnimatorControllerAsset(assetPath);
+            var controllerType = ResolveAnimatorControllerType();
+            if (FindAnimatorParameter(controller, controllerType, command.parameterName) == null)
+            {
+                throw new InvalidOperationException("Animator parameter not found: " + command.parameterName);
+            }
+            RemoveAnimatorParameter(controller, controllerType, command.parameterName);
+
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            result.success = true;
+            result.message = "Removed animator parameter from controller.";
+            result.changedObjectPath = assetPath;
+        }
+
         private static void ApplyAddAnimatorTransition(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
         {
             if (string.IsNullOrEmpty(command.animatorControllerAssetPath))
@@ -964,6 +1047,49 @@ namespace Codex.UnityVrBridge.Editor
 
             result.success = true;
             result.message = command.useAnyStateTransition ? "Added Any State animator transition." : "Added animator state transition.";
+            result.changedObjectPath = assetPath;
+        }
+
+        private static void ApplyRemoveAnimatorTransition(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
+        {
+            if (string.IsNullOrEmpty(command.animatorControllerAssetPath))
+            {
+                throw new InvalidOperationException("animatorControllerAssetPath is required.");
+            }
+            if (string.IsNullOrEmpty(command.toStateName))
+            {
+                throw new InvalidOperationException("toStateName is required.");
+            }
+            if (!command.useAnyStateTransition && string.IsNullOrEmpty(command.fromStateName))
+            {
+                throw new InvalidOperationException("fromStateName is required unless useAnyStateTransition is true.");
+            }
+
+            var assetPath = NormalizeAssetPath(command.animatorControllerAssetPath);
+            var controller = ResolveAnimatorControllerAsset(assetPath);
+            var stateMachine = GetAnimatorControllerBaseStateMachine(controller, ResolveAnimatorControllerType());
+            object transition;
+            if (command.useAnyStateTransition)
+            {
+                transition = FindAnimatorTransition(GetAnyStateTransitions(stateMachine), command.toStateName, command.arrayIndex);
+                RemoveAnyStateTransition(stateMachine, transition);
+            }
+            else
+            {
+                var sourceState = FindAnimatorState(stateMachine, command.fromStateName);
+                if (sourceState == null)
+                {
+                    throw new InvalidOperationException("Source animator state not found: " + command.fromStateName);
+                }
+                transition = FindAnimatorTransition(GetAnimatorTransitions(sourceState), command.toStateName, command.arrayIndex);
+                RemoveAnimatorStateTransition(sourceState, transition);
+            }
+
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            result.success = true;
+            result.message = command.useAnyStateTransition ? "Removed Any State animator transition." : "Removed animator state transition.";
             result.changedObjectPath = assetPath;
         }
 
@@ -1863,6 +1989,123 @@ namespace Codex.UnityVrBridge.Editor
             result.success = true;
             result.message = "Configured XR grab interactable.";
             result.changedObjectPath = GetTransformPath(target);
+        }
+
+        private static void ApplyConfigureXrTwoHandGrab(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
+        {
+            var target = RequireTransform(scene, command.objectPath);
+            EnsureCollider(target.gameObject);
+
+            var rigidbody = target.GetComponent<Rigidbody>() ?? target.gameObject.AddComponent<Rigidbody>();
+            rigidbody.useGravity = false;
+            rigidbody.isKinematic = true;
+            rigidbody.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+
+            var grabInteractable = TryAddComponent(target.gameObject, "XRGrabInteractable");
+            if (grabInteractable == null)
+            {
+                throw new InvalidOperationException("XRGrabInteractable is not available. Install XR Interaction Toolkit before configuring two-hand grab.");
+            }
+
+            ConfigureTwoHandGrabInteractable(grabInteractable, target.GetComponentsInChildren<Collider>(true));
+
+            var scaleComponentType = string.IsNullOrEmpty(command.twoHandScaleComponentType)
+                ? "PatientAR.XRTwoHandScale"
+                : command.twoHandScaleComponentType;
+            var scaleComponent = TryAddComponent(target.gameObject, scaleComponentType);
+            if (scaleComponent == null)
+            {
+                throw new InvalidOperationException("Two-hand scale component type was not found: " + scaleComponentType);
+            }
+
+            ConfigureTwoHandScaleComponent(scaleComponent, command);
+            EnsureInteractionManager(scene);
+            result.success = true;
+            result.message = "Configured stable two-hand XR grab pattern.";
+            result.changedObjectPath = GetTransformPath(target);
+        }
+
+        private static void ConfigureTwoHandGrabInteractable(Component grabInteractable, Collider[] colliders)
+        {
+            var serializedObject = new SerializedObject(grabInteractable);
+            SetSerializedEnum(serializedObject, "m_SelectMode", "Multiple");
+            SetSerializedEnum(serializedObject, "m_MovementType", "Kinematic");
+            SetSerializedBool(serializedObject, "m_ThrowOnDetach", false);
+            SetSerializedBool(serializedObject, "m_UseDynamicAttach", false);
+            SetSerializedBool(serializedObject, "m_MatchAttachPosition", false);
+            SetSerializedBool(serializedObject, "m_MatchAttachRotation", false);
+            SetSerializedBool(serializedObject, "m_SnapToColliderVolume", false);
+            SetSerializedEnum(serializedObject, "m_FarAttachMode", "Near");
+            SetSerializedFloat(serializedObject, "m_AttachEaseInTime", 0f);
+            SetSerializedBool(serializedObject, "m_ReinitializeDynamicAttachEverySingleGrab", false);
+            SetSerializedBool(serializedObject, "m_TrackPosition", false);
+            SetSerializedBool(serializedObject, "m_TrackRotation", false);
+            SetSerializedBool(serializedObject, "m_TrackScale", false);
+            SetSerializedBool(serializedObject, "m_AddDefaultGrabTransformers", false);
+
+            var colliderList = serializedObject.FindProperty("m_Colliders");
+            if (colliderList != null && colliderList.isArray)
+            {
+                colliderList.arraySize = colliders.Length;
+                for (var i = 0; i < colliders.Length; i++)
+                {
+                    colliderList.GetArrayElementAtIndex(i).objectReferenceValue = colliders[i];
+                }
+            }
+
+            serializedObject.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static void ConfigureTwoHandScaleComponent(Component scaleComponent, CodexVrSceneMutationCommand command)
+        {
+            var serializedObject = new SerializedObject(scaleComponent);
+            SetSerializedBool(serializedObject, "m_EnableSingleHandTranslation", command.enableSingleHandTranslation);
+            SetSerializedBool(serializedObject, "m_EnableSingleHandRotation", command.enableSingleHandRotation);
+            SetSerializedBool(serializedObject, "m_EnableTwoHandTranslation", command.enableTwoHandTranslation);
+            SetSerializedBool(serializedObject, "m_EnableTwoHandRotation", command.enableTwoHandRotation);
+            SetSerializedBool(serializedObject, "m_EnableTwoHandScaling", command.enableTwoHandScaling);
+            SetSerializedFloat(serializedObject, "m_MinScale", command.minScale);
+            SetSerializedFloat(serializedObject, "m_MaxScale", command.maxScale);
+            SetSerializedFloat(serializedObject, "m_PositionSmoothing", command.positionSmoothing);
+            SetSerializedFloat(serializedObject, "m_RotationSmoothing", command.rotationSmoothing);
+            SetSerializedFloat(serializedObject, "m_ScaleSmoothing", command.scaleSmoothing);
+            serializedObject.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static void SetSerializedBool(SerializedObject serializedObject, string propertyPath, bool value)
+        {
+            var property = serializedObject.FindProperty(propertyPath);
+            if (property != null && property.propertyType == SerializedPropertyType.Boolean)
+            {
+                property.boolValue = value;
+            }
+        }
+
+        private static void SetSerializedFloat(SerializedObject serializedObject, string propertyPath, float value)
+        {
+            var property = serializedObject.FindProperty(propertyPath);
+            if (property != null && property.propertyType == SerializedPropertyType.Float)
+            {
+                property.floatValue = value;
+            }
+        }
+
+        private static void SetSerializedEnum(SerializedObject serializedObject, string propertyPath, string enumName)
+        {
+            var property = serializedObject.FindProperty(propertyPath);
+            if (property == null || property.propertyType != SerializedPropertyType.Enum)
+            {
+                return;
+            }
+
+            for (var i = 0; i < property.enumDisplayNames.Length; i++)
+            {
+                if (string.Equals(property.enumDisplayNames[i], enumName, StringComparison.OrdinalIgnoreCase))
+                {
+                    property.enumValueIndex = i;
+                    return;
+                }
+            }
         }
 
         private static void ApplyCreateXrSocketInteractor(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
@@ -2857,6 +3100,16 @@ namespace Codex.UnityVrBridge.Editor
             return state;
         }
 
+        private static void RemoveAnimatorState(object stateMachine, object state)
+        {
+            var removeStateMethod = stateMachine.GetType().GetMethod("RemoveState", BindingFlags.Public | BindingFlags.Instance, null, new[] { state.GetType() }, null);
+            if (removeStateMethod == null)
+            {
+                throw new InvalidOperationException("AnimatorStateMachine.RemoveState method could not be found.");
+            }
+            removeStateMethod.Invoke(stateMachine, new[] { state });
+        }
+
         private static void SetAnimatorStateMotion(object state, Motion motion)
         {
             var motionProperty = state.GetType().GetProperty("motion", BindingFlags.Public | BindingFlags.Instance);
@@ -2946,6 +3199,38 @@ namespace Codex.UnityVrBridge.Editor
             }
 
             return transitions.Cast<object>().Where(transition => transition != null).ToArray();
+        }
+
+        private static object FindAnimatorTransition(object[] transitions, string destinationStateName, int transitionIndex)
+        {
+            var matches = transitions
+                .Where(transition => string.Equals(GetTransitionDestinationStateName(transition), destinationStateName, StringComparison.Ordinal))
+                .ToArray();
+            if (transitionIndex < 0 || transitionIndex >= matches.Length)
+            {
+                throw new InvalidOperationException("Animator transition not found for destination state " + destinationStateName + " at index " + transitionIndex + ".");
+            }
+            return matches[transitionIndex];
+        }
+
+        private static void RemoveAnimatorStateTransition(object sourceState, object transition)
+        {
+            var removeTransitionMethod = sourceState.GetType().GetMethod("RemoveTransition", BindingFlags.Public | BindingFlags.Instance, null, new[] { transition.GetType() }, null);
+            if (removeTransitionMethod == null)
+            {
+                throw new InvalidOperationException("AnimatorState.RemoveTransition method could not be found.");
+            }
+            removeTransitionMethod.Invoke(sourceState, new[] { transition });
+        }
+
+        private static void RemoveAnyStateTransition(object stateMachine, object transition)
+        {
+            var removeTransitionMethod = stateMachine.GetType().GetMethod("RemoveAnyStateTransition", BindingFlags.Public | BindingFlags.Instance, null, new[] { transition.GetType() }, null);
+            if (removeTransitionMethod == null)
+            {
+                throw new InvalidOperationException("AnimatorStateMachine.RemoveAnyStateTransition method could not be found.");
+            }
+            removeTransitionMethod.Invoke(stateMachine, new[] { transition });
         }
 
         private static CodexVrAnimatorParameterReport[] ReadAnimatorParameters(UnityEngine.Object controller, Type animatorControllerType)
@@ -3073,6 +3358,16 @@ namespace Codex.UnityVrBridge.Editor
             }
 
             addParameterMethod.Invoke(controller, new[] { (object)parameterName, parameterType });
+        }
+
+        private static void RemoveAnimatorParameter(UnityEngine.Object controller, Type animatorControllerType, string parameterName)
+        {
+            var removeParameterMethod = animatorControllerType.GetMethod("RemoveParameter", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(string) }, null);
+            if (removeParameterMethod == null)
+            {
+                throw new InvalidOperationException("AnimatorController.RemoveParameter method could not be found.");
+            }
+            removeParameterMethod.Invoke(controller, new object[] { parameterName });
         }
 
         private static object ResolveAnimatorParameterTypeEnum(string parameterTypeName)
@@ -4573,6 +4868,17 @@ namespace Codex.UnityVrBridge.Editor
         public CodexVrVector3 localScale;
         public CodexVrVector3 vector3Value;
         public CodexVrColor colorValue;
+        public string twoHandScaleComponentType;
+        public bool enableSingleHandTranslation;
+        public bool enableSingleHandRotation;
+        public bool enableTwoHandTranslation;
+        public bool enableTwoHandRotation;
+        public bool enableTwoHandScaling;
+        public float minScale;
+        public float maxScale;
+        public float positionSmoothing;
+        public float rotationSmoothing;
+        public float scaleSmoothing;
     }
 
     [Serializable]

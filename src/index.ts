@@ -121,7 +121,7 @@ const DEFAULT_CONTENT_SEARCH_EXTENSIONS = uniqueStrings([
   ...Array.from(DEFAULT_TEXT_ASSET_EXTENSIONS),
   ...DEFAULT_REFERENCE_SCAN_EXTENSIONS
 ]).sort((left, right) => left.localeCompare(right));
-const BRIDGE_PACKAGE_VERSION = '0.22.3';
+const BRIDGE_PACKAGE_VERSION = '0.34.0';
 const BRIDGE_PACKAGE_NAME = 'com.codex.unity-vr-bridge';
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHARED_BRIDGE_PACKAGE_ROOT = path.join(SERVER_ROOT, '.generated', BRIDGE_PACKAGE_NAME);
@@ -143,6 +143,16 @@ const BRIDGE_PREFAB_REPORT_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrSceneComm
 const BRIDGE_PREFAB_SEARCH_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrSceneCommands.WritePrefabSearchReport';
 const BRIDGE_PREFAB_COMPONENT_REPORT_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrSceneCommands.WritePrefabComponentReport';
 const BRIDGE_PREFAB_MUTATION_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrSceneCommands.ApplyPrefabMutation';
+const BRIDGE_ASSET_REFRESH_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrDevelopmentCommands.RefreshAssets';
+const BRIDGE_COMPILATION_STATUS_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrDevelopmentCommands.WriteCompilationStatus';
+const BRIDGE_EDITOR_CONSOLE_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrDevelopmentCommands.WriteEditorConsole';
+const BRIDGE_ANIMATION_INSPECT_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrAnimationCommands.WriteAnimationClipReport';
+const BRIDGE_ANIMATION_MUTATION_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrAnimationCommands.ApplyAnimationClipMutation';
+const BRIDGE_EDITOR_STATUS_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrEditorCommands.WriteEditorStatus';
+const BRIDGE_EDITOR_COMMAND_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrEditorCommands.ApplyEditorCommand';
+const BRIDGE_BUILD_SETTINGS_REPORT_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrBuildSettingsCommands.WriteBuildSettingsReport';
+const BRIDGE_BUILD_SETTINGS_MUTATION_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrBuildSettingsCommands.ApplyBuildSettingsMutation';
+const BRIDGE_ASSET_OPERATION_METHOD = 'Codex.UnityVrBridge.Editor.CodexVrAssetCommands.ApplyAssetOperation';
 const DEFAULT_VR_SCAN_EXTENSIONS = ['.unity', '.prefab', '.asset', '.inputactions', '.cs'];
 const VR_PACKAGE_CATEGORIES: Array<{ id: string; label: string; categories: string[] }> = [
   { id: 'com.unity.xr.management', label: 'XR Plug-in Management', categories: ['xr-management'] },
@@ -290,6 +300,7 @@ It exposes editor-side reporting commands that the MCP server can invoke through
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -966,11 +977,20 @@ namespace Codex.UnityVrBridge.Editor
                 case "add_animator_state":
                     ApplyAddAnimatorState(scene, command, result);
                     break;
+                case "remove_animator_state":
+                    ApplyRemoveAnimatorState(scene, command, result);
+                    break;
                 case "add_animator_parameter":
                     ApplyAddAnimatorParameter(scene, command, result);
                     break;
+                case "remove_animator_parameter":
+                    ApplyRemoveAnimatorParameter(scene, command, result);
+                    break;
                 case "add_animator_transition":
                     ApplyAddAnimatorTransition(scene, command, result);
+                    break;
+                case "remove_animator_transition":
+                    ApplyRemoveAnimatorTransition(scene, command, result);
                     break;
                 case "assign_animator_controller":
                     ApplyAssignAnimatorController(scene, command, result);
@@ -1031,6 +1051,9 @@ namespace Codex.UnityVrBridge.Editor
                     break;
                 case "create_xr_grab_interactable":
                     ApplyCreateXrGrabInteractable(scene, command, result);
+                    break;
+                case "configure_xr_two_hand_grab":
+                    ApplyConfigureXrTwoHandGrab(scene, command, result);
                     break;
                 case "create_xr_socket_interactor":
                     ApplyCreateXrSocketInteractor(scene, command, result);
@@ -1512,6 +1535,77 @@ namespace Codex.UnityVrBridge.Editor
             result.changedObjectPath = assetPath;
         }
 
+        private static void ApplyRemoveAnimatorState(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
+        {
+            if (string.IsNullOrEmpty(command.animatorControllerAssetPath))
+            {
+                throw new InvalidOperationException("animatorControllerAssetPath is required.");
+            }
+            if (string.IsNullOrEmpty(command.stateName))
+            {
+                throw new InvalidOperationException("stateName is required.");
+            }
+
+            var assetPath = NormalizeAssetPath(command.animatorControllerAssetPath);
+            var controller = ResolveAnimatorControllerAsset(assetPath);
+            var stateMachine = GetAnimatorControllerBaseStateMachine(controller, ResolveAnimatorControllerType());
+            var state = FindAnimatorState(stateMachine, command.stateName);
+            if (state == null)
+            {
+                throw new InvalidOperationException("Animator state not found: " + command.stateName);
+            }
+
+            var remainingStates = GetAnimatorStates(stateMachine).Where(entry => !ReferenceEquals(entry, state)).ToArray();
+            if (remainingStates.Length == 0)
+            {
+                throw new InvalidOperationException("Cannot remove the only animator state. Add another state first.");
+            }
+            if (ReferenceEquals(GetAnimatorDefaultState(stateMachine), state))
+            {
+                SetAnimatorDefaultState(stateMachine, remainingStates[0]);
+            }
+            RemoveAnimatorState(stateMachine, state);
+
+            if (stateMachine is UnityEngine.Object stateMachineObject)
+            {
+                EditorUtility.SetDirty(stateMachineObject);
+            }
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            result.success = true;
+            result.message = "Removed animator state from controller.";
+            result.changedObjectPath = assetPath;
+        }
+
+        private static void ApplyRemoveAnimatorParameter(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
+        {
+            if (string.IsNullOrEmpty(command.animatorControllerAssetPath))
+            {
+                throw new InvalidOperationException("animatorControllerAssetPath is required.");
+            }
+            if (string.IsNullOrEmpty(command.parameterName))
+            {
+                throw new InvalidOperationException("parameterName is required.");
+            }
+
+            var assetPath = NormalizeAssetPath(command.animatorControllerAssetPath);
+            var controller = ResolveAnimatorControllerAsset(assetPath);
+            var controllerType = ResolveAnimatorControllerType();
+            if (FindAnimatorParameter(controller, controllerType, command.parameterName) == null)
+            {
+                throw new InvalidOperationException("Animator parameter not found: " + command.parameterName);
+            }
+            RemoveAnimatorParameter(controller, controllerType, command.parameterName);
+
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            result.success = true;
+            result.message = "Removed animator parameter from controller.";
+            result.changedObjectPath = assetPath;
+        }
+
         private static void ApplyAddAnimatorTransition(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
         {
             if (string.IsNullOrEmpty(command.animatorControllerAssetPath))
@@ -1566,6 +1660,49 @@ namespace Codex.UnityVrBridge.Editor
 
             result.success = true;
             result.message = command.useAnyStateTransition ? "Added Any State animator transition." : "Added animator state transition.";
+            result.changedObjectPath = assetPath;
+        }
+
+        private static void ApplyRemoveAnimatorTransition(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
+        {
+            if (string.IsNullOrEmpty(command.animatorControllerAssetPath))
+            {
+                throw new InvalidOperationException("animatorControllerAssetPath is required.");
+            }
+            if (string.IsNullOrEmpty(command.toStateName))
+            {
+                throw new InvalidOperationException("toStateName is required.");
+            }
+            if (!command.useAnyStateTransition && string.IsNullOrEmpty(command.fromStateName))
+            {
+                throw new InvalidOperationException("fromStateName is required unless useAnyStateTransition is true.");
+            }
+
+            var assetPath = NormalizeAssetPath(command.animatorControllerAssetPath);
+            var controller = ResolveAnimatorControllerAsset(assetPath);
+            var stateMachine = GetAnimatorControllerBaseStateMachine(controller, ResolveAnimatorControllerType());
+            object transition;
+            if (command.useAnyStateTransition)
+            {
+                transition = FindAnimatorTransition(GetAnyStateTransitions(stateMachine), command.toStateName, command.arrayIndex);
+                RemoveAnyStateTransition(stateMachine, transition);
+            }
+            else
+            {
+                var sourceState = FindAnimatorState(stateMachine, command.fromStateName);
+                if (sourceState == null)
+                {
+                    throw new InvalidOperationException("Source animator state not found: " + command.fromStateName);
+                }
+                transition = FindAnimatorTransition(GetAnimatorTransitions(sourceState), command.toStateName, command.arrayIndex);
+                RemoveAnimatorStateTransition(sourceState, transition);
+            }
+
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            result.success = true;
+            result.message = command.useAnyStateTransition ? "Removed Any State animator transition." : "Removed animator state transition.";
             result.changedObjectPath = assetPath;
         }
 
@@ -2465,6 +2602,123 @@ namespace Codex.UnityVrBridge.Editor
             result.success = true;
             result.message = "Configured XR grab interactable.";
             result.changedObjectPath = GetTransformPath(target);
+        }
+
+        private static void ApplyConfigureXrTwoHandGrab(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
+        {
+            var target = RequireTransform(scene, command.objectPath);
+            EnsureCollider(target.gameObject);
+
+            var rigidbody = target.GetComponent<Rigidbody>() ?? target.gameObject.AddComponent<Rigidbody>();
+            rigidbody.useGravity = false;
+            rigidbody.isKinematic = true;
+            rigidbody.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+
+            var grabInteractable = TryAddComponent(target.gameObject, "XRGrabInteractable");
+            if (grabInteractable == null)
+            {
+                throw new InvalidOperationException("XRGrabInteractable is not available. Install XR Interaction Toolkit before configuring two-hand grab.");
+            }
+
+            ConfigureTwoHandGrabInteractable(grabInteractable, target.GetComponentsInChildren<Collider>(true));
+
+            var scaleComponentType = string.IsNullOrEmpty(command.twoHandScaleComponentType)
+                ? "PatientAR.XRTwoHandScale"
+                : command.twoHandScaleComponentType;
+            var scaleComponent = TryAddComponent(target.gameObject, scaleComponentType);
+            if (scaleComponent == null)
+            {
+                throw new InvalidOperationException("Two-hand scale component type was not found: " + scaleComponentType);
+            }
+
+            ConfigureTwoHandScaleComponent(scaleComponent, command);
+            EnsureInteractionManager(scene);
+            result.success = true;
+            result.message = "Configured stable two-hand XR grab pattern.";
+            result.changedObjectPath = GetTransformPath(target);
+        }
+
+        private static void ConfigureTwoHandGrabInteractable(Component grabInteractable, Collider[] colliders)
+        {
+            var serializedObject = new SerializedObject(grabInteractable);
+            SetSerializedEnum(serializedObject, "m_SelectMode", "Multiple");
+            SetSerializedEnum(serializedObject, "m_MovementType", "Kinematic");
+            SetSerializedBool(serializedObject, "m_ThrowOnDetach", false);
+            SetSerializedBool(serializedObject, "m_UseDynamicAttach", false);
+            SetSerializedBool(serializedObject, "m_MatchAttachPosition", false);
+            SetSerializedBool(serializedObject, "m_MatchAttachRotation", false);
+            SetSerializedBool(serializedObject, "m_SnapToColliderVolume", false);
+            SetSerializedEnum(serializedObject, "m_FarAttachMode", "Near");
+            SetSerializedFloat(serializedObject, "m_AttachEaseInTime", 0f);
+            SetSerializedBool(serializedObject, "m_ReinitializeDynamicAttachEverySingleGrab", false);
+            SetSerializedBool(serializedObject, "m_TrackPosition", false);
+            SetSerializedBool(serializedObject, "m_TrackRotation", false);
+            SetSerializedBool(serializedObject, "m_TrackScale", false);
+            SetSerializedBool(serializedObject, "m_AddDefaultGrabTransformers", false);
+
+            var colliderList = serializedObject.FindProperty("m_Colliders");
+            if (colliderList != null && colliderList.isArray)
+            {
+                colliderList.arraySize = colliders.Length;
+                for (var i = 0; i < colliders.Length; i++)
+                {
+                    colliderList.GetArrayElementAtIndex(i).objectReferenceValue = colliders[i];
+                }
+            }
+
+            serializedObject.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static void ConfigureTwoHandScaleComponent(Component scaleComponent, CodexVrSceneMutationCommand command)
+        {
+            var serializedObject = new SerializedObject(scaleComponent);
+            SetSerializedBool(serializedObject, "m_EnableSingleHandTranslation", command.enableSingleHandTranslation);
+            SetSerializedBool(serializedObject, "m_EnableSingleHandRotation", command.enableSingleHandRotation);
+            SetSerializedBool(serializedObject, "m_EnableTwoHandTranslation", command.enableTwoHandTranslation);
+            SetSerializedBool(serializedObject, "m_EnableTwoHandRotation", command.enableTwoHandRotation);
+            SetSerializedBool(serializedObject, "m_EnableTwoHandScaling", command.enableTwoHandScaling);
+            SetSerializedFloat(serializedObject, "m_MinScale", command.minScale);
+            SetSerializedFloat(serializedObject, "m_MaxScale", command.maxScale);
+            SetSerializedFloat(serializedObject, "m_PositionSmoothing", command.positionSmoothing);
+            SetSerializedFloat(serializedObject, "m_RotationSmoothing", command.rotationSmoothing);
+            SetSerializedFloat(serializedObject, "m_ScaleSmoothing", command.scaleSmoothing);
+            serializedObject.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static void SetSerializedBool(SerializedObject serializedObject, string propertyPath, bool value)
+        {
+            var property = serializedObject.FindProperty(propertyPath);
+            if (property != null && property.propertyType == SerializedPropertyType.Boolean)
+            {
+                property.boolValue = value;
+            }
+        }
+
+        private static void SetSerializedFloat(SerializedObject serializedObject, string propertyPath, float value)
+        {
+            var property = serializedObject.FindProperty(propertyPath);
+            if (property != null && property.propertyType == SerializedPropertyType.Float)
+            {
+                property.floatValue = value;
+            }
+        }
+
+        private static void SetSerializedEnum(SerializedObject serializedObject, string propertyPath, string enumName)
+        {
+            var property = serializedObject.FindProperty(propertyPath);
+            if (property == null || property.propertyType != SerializedPropertyType.Enum)
+            {
+                return;
+            }
+
+            for (var i = 0; i < property.enumDisplayNames.Length; i++)
+            {
+                if (string.Equals(property.enumDisplayNames[i], enumName, StringComparison.OrdinalIgnoreCase))
+                {
+                    property.enumValueIndex = i;
+                    return;
+                }
+            }
         }
 
         private static void ApplyCreateXrSocketInteractor(Scene scene, CodexVrSceneMutationCommand command, CodexVrSceneMutationResult result)
@@ -3459,6 +3713,16 @@ namespace Codex.UnityVrBridge.Editor
             return state;
         }
 
+        private static void RemoveAnimatorState(object stateMachine, object state)
+        {
+            var removeStateMethod = stateMachine.GetType().GetMethod("RemoveState", BindingFlags.Public | BindingFlags.Instance, null, new[] { state.GetType() }, null);
+            if (removeStateMethod == null)
+            {
+                throw new InvalidOperationException("AnimatorStateMachine.RemoveState method could not be found.");
+            }
+            removeStateMethod.Invoke(stateMachine, new[] { state });
+        }
+
         private static void SetAnimatorStateMotion(object state, Motion motion)
         {
             var motionProperty = state.GetType().GetProperty("motion", BindingFlags.Public | BindingFlags.Instance);
@@ -3548,6 +3812,38 @@ namespace Codex.UnityVrBridge.Editor
             }
 
             return transitions.Cast<object>().Where(transition => transition != null).ToArray();
+        }
+
+        private static object FindAnimatorTransition(object[] transitions, string destinationStateName, int transitionIndex)
+        {
+            var matches = transitions
+                .Where(transition => string.Equals(GetTransitionDestinationStateName(transition), destinationStateName, StringComparison.Ordinal))
+                .ToArray();
+            if (transitionIndex < 0 || transitionIndex >= matches.Length)
+            {
+                throw new InvalidOperationException("Animator transition not found for destination state " + destinationStateName + " at index " + transitionIndex + ".");
+            }
+            return matches[transitionIndex];
+        }
+
+        private static void RemoveAnimatorStateTransition(object sourceState, object transition)
+        {
+            var removeTransitionMethod = sourceState.GetType().GetMethod("RemoveTransition", BindingFlags.Public | BindingFlags.Instance, null, new[] { transition.GetType() }, null);
+            if (removeTransitionMethod == null)
+            {
+                throw new InvalidOperationException("AnimatorState.RemoveTransition method could not be found.");
+            }
+            removeTransitionMethod.Invoke(sourceState, new[] { transition });
+        }
+
+        private static void RemoveAnyStateTransition(object stateMachine, object transition)
+        {
+            var removeTransitionMethod = stateMachine.GetType().GetMethod("RemoveAnyStateTransition", BindingFlags.Public | BindingFlags.Instance, null, new[] { transition.GetType() }, null);
+            if (removeTransitionMethod == null)
+            {
+                throw new InvalidOperationException("AnimatorStateMachine.RemoveAnyStateTransition method could not be found.");
+            }
+            removeTransitionMethod.Invoke(stateMachine, new[] { transition });
         }
 
         private static CodexVrAnimatorParameterReport[] ReadAnimatorParameters(UnityEngine.Object controller, Type animatorControllerType)
@@ -3675,6 +3971,16 @@ namespace Codex.UnityVrBridge.Editor
             }
 
             addParameterMethod.Invoke(controller, new[] { (object)parameterName, parameterType });
+        }
+
+        private static void RemoveAnimatorParameter(UnityEngine.Object controller, Type animatorControllerType, string parameterName)
+        {
+            var removeParameterMethod = animatorControllerType.GetMethod("RemoveParameter", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(string) }, null);
+            if (removeParameterMethod == null)
+            {
+                throw new InvalidOperationException("AnimatorController.RemoveParameter method could not be found.");
+            }
+            removeParameterMethod.Invoke(controller, new object[] { parameterName });
         }
 
         private static object ResolveAnimatorParameterTypeEnum(string parameterTypeName)
@@ -5175,6 +5481,17 @@ namespace Codex.UnityVrBridge.Editor
         public CodexVrVector3 localScale;
         public CodexVrVector3 vector3Value;
         public CodexVrColor colorValue;
+        public string twoHandScaleComponentType;
+        public bool enableSingleHandTranslation;
+        public bool enableSingleHandRotation;
+        public bool enableTwoHandTranslation;
+        public bool enableTwoHandRotation;
+        public bool enableTwoHandScaling;
+        public float minScale;
+        public float maxScale;
+        public float positionSmoothing;
+        public float rotationSmoothing;
+        public float scaleSmoothing;
     }
 
     [Serializable]
@@ -5269,6 +5586,1428 @@ namespace Codex.UnityVrBridge.Editor
         public Color ToColor()
         {
             return new Color(r, g, b, a);
+        }
+    }
+}
+`,
+  'Editor/CodexVrAnimationCommands.cs': `using System;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using UnityEditor;
+using UnityEngine;
+
+namespace Codex.UnityVrBridge.Editor
+{
+    public static class CodexVrAnimationCommands
+    {
+        private const string DefaultOutputRelativePath = "Temp/CodexVrBridge/animation-command-result.json";
+
+        [MenuItem("Codex/VR Bridge/Write Animation Clip Report")]
+        public static void WriteAnimationClipReport()
+        {
+            WriteJson(ResolveOutputPath(), BuildReport(ResolveClip(ResolveRequiredArg("-codexVrAnimationClipPath"))));
+        }
+
+        [MenuItem("Codex/VR Bridge/Apply Animation Clip Mutation")]
+        public static void ApplyAnimationClipMutation()
+        {
+            var command = JsonUtility.FromJson<CodexVrAnimationCommand>(File.ReadAllText(ResolveRequiredArg("-codexVrCommandPath")));
+            if (command == null)
+            {
+                throw new InvalidOperationException("Could not parse animation clip mutation command.");
+            }
+
+            var clip = ResolveClip(command.animationClipAssetPath);
+            switch ((command.operation ?? string.Empty).ToLowerInvariant())
+            {
+                case "set_float_curve":
+                    SetFloatCurve(clip, command);
+                    break;
+                case "set_object_reference_curve":
+                    SetObjectReferenceCurve(clip, command);
+                    break;
+                case "add_event":
+                    AddEvent(clip, command);
+                    break;
+                default:
+                    throw new InvalidOperationException("Unsupported animation clip mutation operation: " + command.operation);
+            }
+
+            EditorUtility.SetDirty(clip);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            var report = BuildReport(clip);
+            report.operation = command.operation;
+            report.success = true;
+            report.message = "Animation clip updated.";
+            WriteJson(ResolveOutputPath(), report);
+        }
+
+        private static void SetFloatCurve(AnimationClip clip, CodexVrAnimationCommand command)
+        {
+            if (string.IsNullOrEmpty(command.componentType) || string.IsNullOrEmpty(command.propertyName))
+            {
+                throw new InvalidOperationException("componentType and propertyName are required.");
+            }
+            if (command.keyframes == null || command.keyframes.Length == 0)
+            {
+                throw new InvalidOperationException("At least one keyframe is required.");
+            }
+
+            var keys = command.keyframes
+                .OrderBy(key => key.time)
+                .Select(key => new Keyframe(key.time, key.value, key.inTangent, key.outTangent))
+                .ToArray();
+            var binding = EditorCurveBinding.FloatCurve(command.bindingPath ?? string.Empty, ResolveComponentType(command.componentType), command.propertyName);
+            AnimationUtility.SetEditorCurve(clip, binding, new AnimationCurve(keys));
+        }
+
+        private static void AddEvent(AnimationClip clip, CodexVrAnimationCommand command)
+        {
+            if (string.IsNullOrEmpty(command.functionName))
+            {
+                throw new InvalidOperationException("functionName is required.");
+            }
+
+            var events = AnimationUtility.GetAnimationEvents(clip).ToList();
+            if (command.replaceExistingEvent)
+            {
+                events.RemoveAll(entry => string.Equals(entry.functionName, command.functionName, StringComparison.Ordinal) && Mathf.Approximately(entry.time, command.eventTime));
+            }
+            events.Add(new AnimationEvent
+            {
+                functionName = command.functionName,
+                time = command.eventTime,
+                stringParameter = command.stringParameter ?? string.Empty,
+                floatParameter = command.floatParameter,
+                intParameter = command.intParameter
+            });
+            AnimationUtility.SetAnimationEvents(clip, events.OrderBy(entry => entry.time).ToArray());
+        }
+
+        private static void SetObjectReferenceCurve(AnimationClip clip, CodexVrAnimationCommand command)
+        {
+            if (string.IsNullOrEmpty(command.componentType) || string.IsNullOrEmpty(command.propertyName))
+            {
+                throw new InvalidOperationException("componentType and propertyName are required.");
+            }
+            if (command.objectReferenceKeyframes == null || command.objectReferenceKeyframes.Length == 0)
+            {
+                throw new InvalidOperationException("At least one object reference keyframe is required.");
+            }
+
+            var keys = command.objectReferenceKeyframes
+                .OrderBy(key => key.time)
+                .Select(key => new ObjectReferenceKeyframe
+                {
+                    time = key.time,
+                    value = string.IsNullOrEmpty(key.assetPath) ? null : ResolveAsset(key.assetPath)
+                })
+                .ToArray();
+            var binding = EditorCurveBinding.PPtrCurve(command.bindingPath ?? string.Empty, ResolveComponentType(command.componentType), command.propertyName);
+            AnimationUtility.SetObjectReferenceCurve(clip, binding, keys);
+        }
+
+        private static CodexVrAnimationClipReport BuildReport(AnimationClip clip)
+        {
+            var curves = AnimationUtility.GetCurveBindings(clip)
+                .OrderBy(binding => binding.path, StringComparer.Ordinal)
+                .ThenBy(binding => binding.propertyName, StringComparer.Ordinal)
+                .Select(binding => new CodexVrAnimationCurveReport
+                {
+                    bindingPath = binding.path,
+                    componentType = binding.type == null ? string.Empty : binding.type.FullName,
+                    propertyName = binding.propertyName,
+                    keyframes = AnimationUtility.GetEditorCurve(clip, binding).keys.Select(key => new CodexVrAnimationKeyframe
+                    {
+                        time = key.time,
+                        value = key.value,
+                        inTangent = key.inTangent,
+                        outTangent = key.outTangent
+                    }).ToArray()
+                }).ToArray();
+            var events = AnimationUtility.GetAnimationEvents(clip)
+                .OrderBy(entry => entry.time)
+                .Select(entry => new CodexVrAnimationEventReport
+                {
+                    time = entry.time,
+                    functionName = entry.functionName,
+                    stringParameter = entry.stringParameter,
+                    floatParameter = entry.floatParameter,
+                    intParameter = entry.intParameter
+                }).ToArray();
+            var objectReferenceCurves = AnimationUtility.GetObjectReferenceCurveBindings(clip)
+                .OrderBy(binding => binding.path, StringComparer.Ordinal)
+                .ThenBy(binding => binding.propertyName, StringComparer.Ordinal)
+                .Select(binding => new CodexVrAnimationObjectReferenceCurveReport
+                {
+                    bindingPath = binding.path,
+                    componentType = binding.type == null ? string.Empty : binding.type.FullName,
+                    propertyName = binding.propertyName,
+                    keyframes = AnimationUtility.GetObjectReferenceCurve(clip, binding)
+                        .OrderBy(key => key.time)
+                        .Select(key => new CodexVrAnimationObjectReferenceKeyframe
+                        {
+                            time = key.time,
+                            assetPath = key.value == null ? string.Empty : AssetDatabase.GetAssetPath(key.value),
+                            assetName = key.value == null ? string.Empty : key.value.name,
+                            assetType = key.value == null ? string.Empty : key.value.GetType().FullName
+                        }).ToArray()
+                }).ToArray();
+            return new CodexVrAnimationClipReport
+            {
+                animationClipAssetPath = AssetDatabase.GetAssetPath(clip),
+                clipName = clip.name,
+                frameRate = clip.frameRate,
+                length = clip.length,
+                curveCount = curves.Length,
+                objectReferenceCurveCount = objectReferenceCurves.Length,
+                eventCount = events.Length,
+                curves = curves,
+                objectReferenceCurves = objectReferenceCurves,
+                events = events
+            };
+        }
+
+        private static UnityEngine.Object ResolveAsset(string rawPath)
+        {
+            var path = (rawPath ?? string.Empty).Replace('\\\\', '/').TrimStart('/');
+            if (!path.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Object reference assetPath must be inside Assets/: " + rawPath);
+            }
+            var asset = AssetDatabase.LoadMainAssetAtPath(path);
+            if (asset == null)
+            {
+                throw new InvalidOperationException("Object reference asset not found: " + path);
+            }
+            return asset;
+        }
+
+        private static AnimationClip ResolveClip(string rawPath)
+        {
+            var path = (rawPath ?? string.Empty).Replace('\\\\', '/').TrimStart('/');
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+            if (clip == null)
+            {
+                throw new InvalidOperationException("AnimationClip asset not found: " + path);
+            }
+            return clip;
+        }
+
+        private static Type ResolveComponentType(string typeName)
+        {
+            if (string.Equals(typeName, "Transform", StringComparison.Ordinal) || string.Equals(typeName, typeof(Transform).FullName, StringComparison.Ordinal))
+            {
+                return typeof(Transform);
+            }
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                try
+                {
+                    var type = assembly.GetType(typeName, false) ?? assembly.GetTypes().FirstOrDefault(entry => string.Equals(entry.Name, typeName, StringComparison.Ordinal) || string.Equals(entry.FullName, typeName, StringComparison.Ordinal));
+                    if (type != null)
+                    {
+                        return type;
+                    }
+                }
+                catch (ReflectionTypeLoadException)
+                {
+                }
+            }
+            throw new InvalidOperationException("Component type not found: " + typeName);
+        }
+
+        private static string ResolveRequiredArg(string name)
+        {
+            var value = ResolveOptionalArg(name);
+            if (string.IsNullOrEmpty(value))
+            {
+                throw new InvalidOperationException("Required command line argument missing: " + name);
+            }
+            return value;
+        }
+
+        private static string ResolveOptionalArg(string name)
+        {
+            var liveValue = CodexVrRequestContext.ResolveArg(name);
+            if (!string.IsNullOrEmpty(liveValue))
+            {
+                return liveValue;
+            }
+            var args = Environment.GetCommandLineArgs();
+            for (var index = 0; index < args.Length - 1; index++)
+            {
+                if (string.Equals(args[index], name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return args[index + 1];
+                }
+            }
+            return string.Empty;
+        }
+
+        private static string ResolveOutputPath()
+        {
+            var value = ResolveOptionalArg("-codexVrOutputPath");
+            return Path.GetFullPath(string.IsNullOrEmpty(value) ? DefaultOutputRelativePath : value);
+        }
+
+        private static void WriteJson<T>(string outputPath, T value)
+        {
+            var directory = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+            File.WriteAllText(outputPath, JsonUtility.ToJson(value, true));
+        }
+    }
+
+    [Serializable]
+    public class CodexVrAnimationCommand
+    {
+        public string operation;
+        public string animationClipAssetPath;
+        public string bindingPath;
+        public string componentType;
+        public string propertyName;
+        public CodexVrAnimationKeyframe[] keyframes;
+        public CodexVrAnimationObjectReferenceKeyframe[] objectReferenceKeyframes;
+        public string functionName;
+        public float eventTime;
+        public string stringParameter;
+        public float floatParameter;
+        public int intParameter;
+        public bool replaceExistingEvent;
+    }
+
+    [Serializable]
+    public class CodexVrAnimationClipReport
+    {
+        public string operation;
+        public bool success;
+        public string message;
+        public string animationClipAssetPath;
+        public string clipName;
+        public float frameRate;
+        public float length;
+        public int curveCount;
+        public int objectReferenceCurveCount;
+        public int eventCount;
+        public CodexVrAnimationCurveReport[] curves;
+        public CodexVrAnimationObjectReferenceCurveReport[] objectReferenceCurves;
+        public CodexVrAnimationEventReport[] events;
+    }
+
+    [Serializable]
+    public class CodexVrAnimationCurveReport
+    {
+        public string bindingPath;
+        public string componentType;
+        public string propertyName;
+        public CodexVrAnimationKeyframe[] keyframes;
+    }
+
+    [Serializable]
+    public class CodexVrAnimationKeyframe
+    {
+        public float time;
+        public float value;
+        public float inTangent;
+        public float outTangent;
+    }
+
+    [Serializable]
+    public class CodexVrAnimationObjectReferenceCurveReport
+    {
+        public string bindingPath;
+        public string componentType;
+        public string propertyName;
+        public CodexVrAnimationObjectReferenceKeyframe[] keyframes;
+    }
+
+    [Serializable]
+    public class CodexVrAnimationObjectReferenceKeyframe
+    {
+        public float time;
+        public string assetPath;
+        public string assetName;
+        public string assetType;
+    }
+
+    [Serializable]
+    public class CodexVrAnimationEventReport
+    {
+        public float time;
+        public string functionName;
+        public string stringParameter;
+        public float floatParameter;
+        public int intParameter;
+    }
+}
+`,
+  'Editor/CodexVrEditorCommands.cs': `using System;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace Codex.UnityVrBridge.Editor
+{
+    public static class CodexVrEditorCommands
+    {
+        private const string DefaultOutputRelativePath = "Temp/CodexVrBridge/editor-command-result.json";
+
+        [MenuItem("Codex/VR Bridge/Write Editor Status")]
+        public static void WriteEditorStatus()
+        {
+            WriteJson(ResolveOutputPath(), BuildStatus());
+        }
+
+        [MenuItem("Codex/VR Bridge/Apply Editor Command")]
+        public static void ApplyEditorCommand()
+        {
+            var command = JsonUtility.FromJson<CodexVrEditorCommand>(File.ReadAllText(ResolveRequiredArg("-codexVrCommandPath")));
+            if (command == null || string.IsNullOrEmpty(command.operation))
+            {
+                throw new InvalidOperationException("A valid editor command operation is required.");
+            }
+
+            var normalizedOperation = command.operation.ToLowerInvariant();
+            if (normalizedOperation == "save_open_scenes")
+            {
+                SaveOpenScenes();
+            }
+            else
+            {
+                if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+                {
+                    throw new InvalidOperationException("Unity is compiling or updating; wait before changing Play Mode.");
+                }
+
+                switch (normalizedOperation)
+                {
+                    case "play":
+                        EditorApplication.isPaused = false;
+                        EditorApplication.isPlaying = true;
+                        break;
+                    case "stop":
+                        EditorApplication.isPlaying = false;
+                        break;
+                    case "pause":
+                        if (!EditorApplication.isPlaying)
+                        {
+                            throw new InvalidOperationException("Unity must be in Play Mode before it can be paused.");
+                        }
+                        EditorApplication.isPaused = true;
+                        break;
+                    case "resume":
+                        if (!EditorApplication.isPlaying)
+                        {
+                            throw new InvalidOperationException("Unity must be in Play Mode before it can resume.");
+                        }
+                        EditorApplication.isPaused = false;
+                        break;
+                    default:
+                        throw new InvalidOperationException("Unsupported editor command operation: " + command.operation);
+                }
+            }
+
+            var report = BuildStatus();
+            report.operation = command.operation;
+            report.success = true;
+            report.message = normalizedOperation == "save_open_scenes"
+                ? "Saved all open scenes with a valid asset path."
+                : "Editor command requested. Query editor status again if Unity is changing mode.";
+            WriteJson(ResolveOutputPath(), report);
+        }
+
+        private static void SaveOpenScenes()
+        {
+            for (var index = 0; index < SceneManager.sceneCount; index++)
+            {
+                var scene = SceneManager.GetSceneAt(index);
+                if (scene.IsValid() && scene.isDirty && !string.IsNullOrEmpty(scene.path))
+                {
+                    EditorSceneManager.SaveScene(scene);
+                }
+            }
+        }
+
+        private static CodexVrEditorStatusReport BuildStatus()
+        {
+            var scenes = new List<CodexVrOpenSceneReport>();
+            var unsavedSceneCount = 0;
+            for (var index = 0; index < SceneManager.sceneCount; index++)
+            {
+                var scene = SceneManager.GetSceneAt(index);
+                if (!scene.IsValid())
+                {
+                    continue;
+                }
+                if (string.IsNullOrEmpty(scene.path))
+                {
+                    unsavedSceneCount++;
+                }
+                scenes.Add(new CodexVrOpenSceneReport
+                {
+                    path = scene.path,
+                    name = scene.name,
+                    isLoaded = scene.isLoaded,
+                    isDirty = scene.isDirty
+                });
+            }
+
+            var activeScene = SceneManager.GetActiveScene();
+            return new CodexVrEditorStatusReport
+            {
+                isPlaying = EditorApplication.isPlaying,
+                isPaused = EditorApplication.isPaused,
+                isCompiling = EditorApplication.isCompiling,
+                isUpdating = EditorApplication.isUpdating,
+                activeScenePath = activeScene.path,
+                activeSceneName = activeScene.name,
+                openSceneCount = scenes.Count,
+                unsavedSceneCount = unsavedSceneCount,
+                openScenes = scenes.ToArray()
+            };
+        }
+
+        private static string ResolveRequiredArg(string name)
+        {
+            var value = ResolveOptionalArg(name);
+            if (string.IsNullOrEmpty(value))
+            {
+                throw new InvalidOperationException("Required command line argument missing: " + name);
+            }
+            return value;
+        }
+
+        private static string ResolveOptionalArg(string name)
+        {
+            var liveValue = CodexVrRequestContext.ResolveArg(name);
+            if (!string.IsNullOrEmpty(liveValue))
+            {
+                return liveValue;
+            }
+            var args = Environment.GetCommandLineArgs();
+            for (var index = 0; index < args.Length - 1; index++)
+            {
+                if (string.Equals(args[index], name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return args[index + 1];
+                }
+            }
+            return string.Empty;
+        }
+
+        private static string ResolveOutputPath()
+        {
+            var value = ResolveOptionalArg("-codexVrOutputPath");
+            return Path.GetFullPath(string.IsNullOrEmpty(value) ? DefaultOutputRelativePath : value);
+        }
+
+        private static void WriteJson<T>(string outputPath, T value)
+        {
+            var directory = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+            File.WriteAllText(outputPath, JsonUtility.ToJson(value, true));
+        }
+    }
+
+    [Serializable]
+    public class CodexVrEditorCommand
+    {
+        public string operation;
+    }
+
+    [Serializable]
+    public class CodexVrEditorStatusReport
+    {
+        public string operation;
+        public bool success;
+        public string message;
+        public bool isPlaying;
+        public bool isPaused;
+        public bool isCompiling;
+        public bool isUpdating;
+        public string activeScenePath;
+        public string activeSceneName;
+        public int openSceneCount;
+        public int unsavedSceneCount;
+        public CodexVrOpenSceneReport[] openScenes;
+    }
+
+    [Serializable]
+    public class CodexVrOpenSceneReport
+    {
+        public string path;
+        public string name;
+        public bool isLoaded;
+        public bool isDirty;
+    }
+}
+`,
+  'Editor/CodexVrBuildSettingsCommands.cs': `using System;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using UnityEditor;
+using UnityEngine;
+
+namespace Codex.UnityVrBridge.Editor
+{
+    public static class CodexVrBuildSettingsCommands
+    {
+        private const string DefaultOutputRelativePath = "Temp/CodexVrBridge/build-settings-result.json";
+
+        [MenuItem("Codex/VR Bridge/Write Build Settings Report")]
+        public static void WriteBuildSettingsReport()
+        {
+            WriteJson(ResolveOutputPath(), BuildReport());
+        }
+
+        [MenuItem("Codex/VR Bridge/Apply Build Settings Mutation")]
+        public static void ApplyBuildSettingsMutation()
+        {
+            var command = JsonUtility.FromJson<CodexVrBuildSettingsCommand>(File.ReadAllText(ResolveRequiredArg("-codexVrCommandPath")));
+            if (command == null || string.IsNullOrEmpty(command.operation) || string.IsNullOrEmpty(command.scenePath))
+            {
+                throw new InvalidOperationException("operation and scenePath are required for Build Settings mutation.");
+            }
+
+            var scenePath = command.scenePath.Replace('\\\\', '/').TrimStart('/');
+            if (!scenePath.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) || !scenePath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("scenePath must point to a .unity asset under Assets/.");
+            }
+            if (AssetDatabase.LoadAssetAtPath<SceneAsset>(scenePath) == null)
+            {
+                throw new InvalidOperationException("Scene asset not found: " + scenePath);
+            }
+
+            var scenes = EditorBuildSettings.scenes.ToList();
+            var existingIndex = scenes.FindIndex(entry => string.Equals(entry.path, scenePath, StringComparison.OrdinalIgnoreCase));
+            switch (command.operation.ToLowerInvariant())
+            {
+                case "add_or_update_scene":
+                    if (existingIndex >= 0)
+                    {
+                        scenes[existingIndex] = new EditorBuildSettingsScene(scenePath, command.enabled);
+                    }
+                    else
+                    {
+                        scenes.Add(new EditorBuildSettingsScene(scenePath, command.enabled));
+                        existingIndex = scenes.Count - 1;
+                    }
+                    if (command.hasIndex)
+                    {
+                        var scene = scenes[existingIndex];
+                        scenes.RemoveAt(existingIndex);
+                        scenes.Insert(Mathf.Clamp(command.index, 0, scenes.Count), scene);
+                    }
+                    break;
+                case "set_scene_enabled":
+                    if (existingIndex < 0)
+                    {
+                        throw new InvalidOperationException("Scene is not present in Build Settings: " + scenePath);
+                    }
+                    scenes[existingIndex] = new EditorBuildSettingsScene(scenePath, command.enabled);
+                    break;
+                case "remove_scene":
+                    if (existingIndex >= 0)
+                    {
+                        scenes.RemoveAt(existingIndex);
+                    }
+                    break;
+                default:
+                    throw new InvalidOperationException("Unsupported Build Settings mutation operation: " + command.operation);
+            }
+
+            EditorBuildSettings.scenes = scenes.ToArray();
+            var report = BuildReport();
+            report.operation = command.operation;
+            report.success = true;
+            report.message = "Build Settings updated.";
+            WriteJson(ResolveOutputPath(), report);
+        }
+
+        private static CodexVrBuildSettingsReport BuildReport()
+        {
+            var scenes = EditorBuildSettings.scenes
+                .Select((entry, index) => new CodexVrBuildSettingsScene
+                {
+                    index = index,
+                    path = entry.path,
+                    enabled = entry.enabled
+                })
+                .ToArray();
+            return new CodexVrBuildSettingsReport
+            {
+                sceneCount = scenes.Length,
+                scenes = scenes
+            };
+        }
+
+        private static string ResolveRequiredArg(string name)
+        {
+            var value = ResolveOptionalArg(name);
+            if (string.IsNullOrEmpty(value))
+            {
+                throw new InvalidOperationException("Required command line argument missing: " + name);
+            }
+            return value;
+        }
+
+        private static string ResolveOptionalArg(string name)
+        {
+            var liveValue = CodexVrRequestContext.ResolveArg(name);
+            if (!string.IsNullOrEmpty(liveValue))
+            {
+                return liveValue;
+            }
+            var args = Environment.GetCommandLineArgs();
+            for (var index = 0; index < args.Length - 1; index++)
+            {
+                if (string.Equals(args[index], name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return args[index + 1];
+                }
+            }
+            return string.Empty;
+        }
+
+        private static string ResolveOutputPath()
+        {
+            var value = ResolveOptionalArg("-codexVrOutputPath");
+            return Path.GetFullPath(string.IsNullOrEmpty(value) ? DefaultOutputRelativePath : value);
+        }
+
+        private static void WriteJson<T>(string outputPath, T value)
+        {
+            var directory = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+            File.WriteAllText(outputPath, JsonUtility.ToJson(value, true));
+        }
+    }
+
+    [Serializable]
+    public class CodexVrBuildSettingsCommand
+    {
+        public string operation;
+        public string scenePath;
+        public bool enabled;
+        public bool hasIndex;
+        public int index;
+    }
+
+    [Serializable]
+    public class CodexVrBuildSettingsReport
+    {
+        public string operation;
+        public bool success;
+        public string message;
+        public int sceneCount;
+        public CodexVrBuildSettingsScene[] scenes;
+    }
+
+    [Serializable]
+    public class CodexVrBuildSettingsScene
+    {
+        public int index;
+        public string path;
+        public bool enabled;
+    }
+}
+`,
+  'Editor/CodexVrAssetCommands.cs': `using System;
+using System;
+using System.IO;
+using System.Linq;
+using UnityEditor;
+using UnityEngine;
+
+namespace Codex.UnityVrBridge.Editor
+{
+    public static class CodexVrAssetCommands
+    {
+        private const string DefaultOutputRelativePath = "Temp/CodexVrBridge/asset-operation-result.json";
+
+        [MenuItem("Codex/VR Bridge/Apply Asset Operation")]
+        public static void ApplyAssetOperation()
+        {
+            var command = JsonUtility.FromJson<CodexVrAssetOperationCommand>(File.ReadAllText(ResolveRequiredArg("-codexVrCommandPath")));
+            if (command == null || string.IsNullOrEmpty(command.operation))
+            {
+                throw new InvalidOperationException("operation is required.");
+            }
+
+            var operation = command.operation.ToLowerInvariant();
+            if (operation == "create_folder")
+            {
+                var folderPath = NormalizeAssetPath(command.assetPath);
+                ValidateAssetPath(folderPath, "assetPath");
+                if (folderPath == "Assets")
+                {
+                    throw new InvalidOperationException("Assets is already the project root folder.");
+                }
+                EnsureAssetFolders(folderPath);
+                AssetDatabase.Refresh();
+                WriteJson(ResolveOutputPath(), new CodexVrAssetOperationReport
+                {
+                    operation = command.operation,
+                    success = true,
+                    assetPath = folderPath,
+                    assetGuid = AssetDatabase.AssetPathToGUID(folderPath),
+                    isFolder = AssetDatabase.IsValidFolder(folderPath)
+                });
+                return;
+            }
+
+            if (operation == "dependencies")
+            {
+                var dependencyAssetPath = NormalizeAssetPath(command.assetPath);
+                ValidateAssetPath(dependencyAssetPath, "assetPath");
+                if (dependencyAssetPath == "Assets" || AssetDatabase.IsValidFolder(dependencyAssetPath))
+                {
+                    throw new InvalidOperationException("assetPath must identify an individual asset, not a folder.");
+                }
+                var dependencyAsset = AssetDatabase.LoadMainAssetAtPath(dependencyAssetPath);
+                if (dependencyAsset == null)
+                {
+                    throw new InvalidOperationException("Asset not found: " + dependencyAssetPath);
+                }
+                var dependencies = AssetDatabase.GetDependencies(dependencyAssetPath, command.recursiveDependencies)
+                    .Where(path => !string.Equals(path, dependencyAssetPath, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(path => path, StringComparer.Ordinal)
+                    .ToArray();
+                WriteJson(ResolveOutputPath(), new CodexVrAssetOperationReport
+                {
+                    operation = command.operation,
+                    success = true,
+                    assetPath = dependencyAssetPath,
+                    assetGuid = AssetDatabase.AssetPathToGUID(dependencyAssetPath),
+                    mainAssetType = dependencyAsset.GetType().FullName,
+                    dependencyCount = dependencies.Length,
+                    dependencies = dependencies
+                });
+                return;
+            }
+
+            var assetPath = operation == "delete" ? NormalizeAssetPath(command.assetPath) : string.Empty;
+            if (operation == "delete")
+            {
+                ValidateAssetPath(assetPath, "assetPath");
+                if (!command.confirmDelete)
+                {
+                    throw new InvalidOperationException("confirmDelete=true is required to delete an asset.");
+                }
+                if (assetPath == "Assets" || AssetDatabase.IsValidFolder(assetPath))
+                {
+                    throw new InvalidOperationException("Only individual assets can be deleted; folders are not supported.");
+                }
+                var deleteAsset = AssetDatabase.LoadMainAssetAtPath(assetPath);
+                if (deleteAsset == null)
+                {
+                    throw new InvalidOperationException("Asset not found: " + assetPath);
+                }
+                var assetGuid = AssetDatabase.AssetPathToGUID(assetPath);
+                if (!AssetDatabase.DeleteAsset(assetPath))
+                {
+                    throw new InvalidOperationException("AssetDatabase.DeleteAsset failed for: " + assetPath);
+                }
+                AssetDatabase.SaveAssets();
+                AssetDatabase.Refresh();
+                WriteJson(ResolveOutputPath(), new CodexVrAssetOperationReport
+                {
+                    operation = command.operation,
+                    success = true,
+                    assetPath = assetPath,
+                    assetGuid = assetGuid,
+                    isFolder = false
+                });
+                return;
+            }
+
+            if (operation != "duplicate" && operation != "move")
+            {
+                throw new InvalidOperationException("Unsupported asset operation: " + command.operation);
+            }
+            if (string.IsNullOrEmpty(command.sourceAssetPath) || string.IsNullOrEmpty(command.destinationAssetPath))
+            {
+                throw new InvalidOperationException("sourceAssetPath and destinationAssetPath are required for " + operation + ".");
+            }
+            var sourceAssetPath = NormalizeAssetPath(command.sourceAssetPath);
+            var destinationAssetPath = NormalizeAssetPath(command.destinationAssetPath);
+            ValidateAssetPath(sourceAssetPath, "sourceAssetPath");
+            ValidateAssetPath(destinationAssetPath, "destinationAssetPath");
+            if (string.Equals(sourceAssetPath, destinationAssetPath, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("sourceAssetPath and destinationAssetPath must be different.");
+            }
+            var sourceAsset = AssetDatabase.LoadMainAssetAtPath(sourceAssetPath);
+            if (sourceAsset == null)
+            {
+                throw new InvalidOperationException("Source asset not found: " + sourceAssetPath);
+            }
+            if (AssetDatabase.LoadMainAssetAtPath(destinationAssetPath) != null)
+            {
+                throw new InvalidOperationException("Destination asset already exists: " + destinationAssetPath);
+            }
+
+            var destinationDirectory = Path.GetDirectoryName(destinationAssetPath);
+            if (!string.IsNullOrEmpty(destinationDirectory))
+            {
+                EnsureAssetFolders(destinationDirectory);
+            }
+
+            var sourceGuid = AssetDatabase.AssetPathToGUID(sourceAssetPath);
+            if (operation == "duplicate")
+            {
+                if (!AssetDatabase.CopyAsset(sourceAssetPath, destinationAssetPath))
+                {
+                    throw new InvalidOperationException("AssetDatabase.CopyAsset failed for: " + sourceAssetPath);
+                }
+            }
+            else
+            {
+                var moveError = AssetDatabase.MoveAsset(sourceAssetPath, destinationAssetPath);
+                if (!string.IsNullOrEmpty(moveError))
+                {
+                    throw new InvalidOperationException("AssetDatabase.MoveAsset failed: " + moveError);
+                }
+            }
+
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            var destinationAsset = AssetDatabase.LoadMainAssetAtPath(destinationAssetPath);
+            WriteJson(ResolveOutputPath(), new CodexVrAssetOperationReport
+            {
+                operation = command.operation,
+                success = true,
+                sourceAssetPath = sourceAssetPath,
+                destinationAssetPath = destinationAssetPath,
+                sourceGuid = sourceGuid,
+                destinationGuid = AssetDatabase.AssetPathToGUID(destinationAssetPath),
+                mainAssetType = destinationAsset == null ? string.Empty : destinationAsset.GetType().FullName
+            });
+        }
+
+        private static string NormalizeAssetPath(string rawPath)
+        {
+            return rawPath.Replace('\\\\', '/').TrimStart('/');
+        }
+
+        private static void ValidateAssetPath(string assetPath, string argumentName)
+        {
+            if (!assetPath.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(argumentName + " must be inside Assets/.");
+            }
+        }
+
+        private static void EnsureAssetFolders(string directory)
+        {
+            var normalizedDirectory = directory.Replace('\\\\', '/').Trim('/');
+            if (string.IsNullOrEmpty(normalizedDirectory) || normalizedDirectory == "Assets")
+            {
+                return;
+            }
+            var segments = normalizedDirectory.Split('/');
+            if (segments.Length == 0 || !string.Equals(segments[0], "Assets", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Asset directory must start with Assets/.");
+            }
+            var current = "Assets";
+            for (var index = 1; index < segments.Length; index++)
+            {
+                var next = current + "/" + segments[index];
+                if (!AssetDatabase.IsValidFolder(next))
+                {
+                    AssetDatabase.CreateFolder(current, segments[index]);
+                }
+                current = next;
+            }
+        }
+
+        private static string ResolveRequiredArg(string name)
+        {
+            var value = ResolveOptionalArg(name);
+            if (string.IsNullOrEmpty(value))
+            {
+                throw new InvalidOperationException("Required command line argument missing: " + name);
+            }
+            return value;
+        }
+
+        private static string ResolveOptionalArg(string name)
+        {
+            var liveValue = CodexVrRequestContext.ResolveArg(name);
+            if (!string.IsNullOrEmpty(liveValue))
+            {
+                return liveValue;
+            }
+            var args = Environment.GetCommandLineArgs();
+            for (var index = 0; index < args.Length - 1; index++)
+            {
+                if (string.Equals(args[index], name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return args[index + 1];
+                }
+            }
+            return string.Empty;
+        }
+
+        private static string ResolveOutputPath()
+        {
+            var value = ResolveOptionalArg("-codexVrOutputPath");
+            return Path.GetFullPath(string.IsNullOrEmpty(value) ? DefaultOutputRelativePath : value);
+        }
+
+        private static void WriteJson<T>(string outputPath, T value)
+        {
+            var directory = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+            File.WriteAllText(outputPath, JsonUtility.ToJson(value, true));
+        }
+    }
+
+    [Serializable]
+    public class CodexVrAssetOperationCommand
+    {
+        public string operation;
+        public string sourceAssetPath;
+        public string destinationAssetPath;
+        public string assetPath;
+        public bool confirmDelete;
+        public bool recursiveDependencies;
+    }
+
+    [Serializable]
+    public class CodexVrAssetOperationReport
+    {
+        public string operation;
+        public bool success;
+        public string sourceAssetPath;
+        public string destinationAssetPath;
+        public string sourceGuid;
+        public string destinationGuid;
+        public string mainAssetType;
+        public string assetPath;
+        public string assetGuid;
+        public bool isFolder;
+        public int dependencyCount;
+        public string[] dependencies;
+    }
+}
+`,
+  'Editor/CodexVrDevelopmentCommands.cs': `using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using UnityEditor;
+using UnityEditor.Compilation;
+using UnityEngine;
+
+namespace Codex.UnityVrBridge.Editor
+{
+    public static class CodexVrDevelopmentCommands
+    {
+        private const string DefaultOutputRelativePath = "Temp/CodexVrBridge/development-command-result.json";
+
+        [MenuItem("Codex/VR Bridge/Refresh Assets")]
+        public static void RefreshAssets()
+        {
+            var commandPath = ResolveRequiredArg("-codexVrCommandPath");
+            var command = JsonUtility.FromJson<CodexVrAssetRefreshCommand>(File.ReadAllText(commandPath));
+            if (command == null || command.assetPaths == null || command.assetPaths.Length == 0)
+            {
+                throw new InvalidOperationException("assetPaths is required when refreshing Unity assets.");
+            }
+
+            var options = command.forceSynchronousImport
+                ? ImportAssetOptions.ForceSynchronousImport
+                : ImportAssetOptions.Default;
+            var entries = new List<CodexVrAssetRefreshEntry>();
+
+            foreach (var rawPath in command.assetPaths.Where(value => !string.IsNullOrEmpty(value)).Distinct())
+            {
+                var assetPath = NormalizeAssetPath(rawPath);
+                if (!assetPath.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("Only assets under Assets/ can be refreshed: " + rawPath);
+                }
+
+                AssetDatabase.ImportAsset(assetPath, options);
+                var asset = AssetDatabase.LoadMainAssetAtPath(assetPath);
+                entries.Add(new CodexVrAssetRefreshEntry
+                {
+                    assetPath = assetPath,
+                    guid = AssetDatabase.AssetPathToGUID(assetPath),
+                    imported = asset != null,
+                    mainAssetType = asset == null ? string.Empty : asset.GetType().FullName,
+                    labels = asset == null ? new string[0] : AssetDatabase.GetLabels(asset)
+                });
+            }
+
+            if (command.refreshDatabase)
+            {
+                AssetDatabase.Refresh(options);
+            }
+
+            WriteJson(ResolveOutputPath(), new CodexVrAssetRefreshReport
+            {
+                assetCount = entries.Count,
+                forceSynchronousImport = command.forceSynchronousImport,
+                refreshDatabase = command.refreshDatabase,
+                isCompiling = EditorApplication.isCompiling,
+                isUpdating = EditorApplication.isUpdating,
+                assets = entries.ToArray()
+            });
+        }
+
+        [MenuItem("Codex/VR Bridge/Write Compilation Status")]
+        public static void WriteCompilationStatus()
+        {
+            var includeWarnings = string.Equals(ResolveOptionalArg("-codexVrIncludeWarnings"), "true", StringComparison.OrdinalIgnoreCase);
+            var maxDiagnostics = ParsePositiveInt(ResolveOptionalArg("-codexVrMaxDiagnostics"), 200);
+            var diagnostics = CodexVrCompilationDiagnostics.GetDiagnostics(includeWarnings, maxDiagnostics);
+            var errorCount = diagnostics.Count(entry => string.Equals(entry.severity, "error", StringComparison.OrdinalIgnoreCase));
+            var warningCount = diagnostics.Count(entry => string.Equals(entry.severity, "warning", StringComparison.OrdinalIgnoreCase));
+
+            WriteJson(ResolveOutputPath(), new CodexVrCompilationStatusReport
+            {
+                isCompiling = EditorApplication.isCompiling,
+                isUpdating = EditorApplication.isUpdating,
+                diagnosticCount = diagnostics.Count,
+                errorCount = errorCount,
+                warningCount = warningCount,
+                diagnostics = diagnostics.ToArray()
+            });
+        }
+
+        [MenuItem("Codex/VR Bridge/Write Editor Console")]
+        public static void WriteEditorConsole()
+        {
+            var maxEntries = ParsePositiveInt(ResolveOptionalArg("-codexVrMaxEntries"), 200);
+            var includeStackTrace = string.Equals(ResolveOptionalArg("-codexVrIncludeStackTrace"), "true", StringComparison.OrdinalIgnoreCase);
+            var consoleEntries = CodexVrEditorConsole.ReadRecentEntries(maxEntries, includeStackTrace, out var totalEntryCount);
+            WriteJson(ResolveOutputPath(), new CodexVrEditorConsoleReport
+            {
+                totalEntryCount = totalEntryCount,
+                returnedEntryCount = consoleEntries.Count,
+                includeStackTrace = includeStackTrace,
+                isBatchMode = Application.isBatchMode,
+                entries = consoleEntries.ToArray()
+            });
+        }
+
+        private static int ParsePositiveInt(string rawValue, int fallback)
+        {
+            int value;
+            return int.TryParse(rawValue, out value) && value > 0 ? value : fallback;
+        }
+
+        private static string NormalizeAssetPath(string rawPath)
+        {
+            return rawPath.Replace('\\\\', '/').TrimStart('/');
+        }
+
+        private static string ResolveRequiredArg(string argumentName)
+        {
+            var value = ResolveOptionalArg(argumentName);
+            if (string.IsNullOrEmpty(value))
+            {
+                throw new InvalidOperationException("Required command line argument missing: " + argumentName);
+            }
+
+            return value;
+        }
+
+        private static string ResolveOptionalArg(string argumentName)
+        {
+            var liveOverride = CodexVrRequestContext.ResolveArg(argumentName);
+            if (!string.IsNullOrEmpty(liveOverride))
+            {
+                return liveOverride;
+            }
+
+            var args = Environment.GetCommandLineArgs();
+            for (var i = 0; i < args.Length - 1; i++)
+            {
+                if (string.Equals(args[i], argumentName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return args[i + 1];
+                }
+            }
+
+            return string.Empty;
+        }
+
+        private static string ResolveOutputPath()
+        {
+            var outputPath = ResolveOptionalArg("-codexVrOutputPath");
+            return Path.GetFullPath(string.IsNullOrEmpty(outputPath) ? DefaultOutputRelativePath : outputPath);
+        }
+
+        private static void WriteJson<T>(string outputPath, T value)
+        {
+            var directory = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            File.WriteAllText(outputPath, JsonUtility.ToJson(value, true));
+        }
+    }
+
+    [Serializable]
+    public class CodexVrAssetRefreshCommand
+    {
+        public string[] assetPaths;
+        public bool forceSynchronousImport;
+        public bool refreshDatabase;
+    }
+
+    [Serializable]
+    public class CodexVrAssetRefreshReport
+    {
+        public int assetCount;
+        public bool forceSynchronousImport;
+        public bool refreshDatabase;
+        public bool isCompiling;
+        public bool isUpdating;
+        public CodexVrAssetRefreshEntry[] assets;
+    }
+
+    [Serializable]
+    public class CodexVrAssetRefreshEntry
+    {
+        public string assetPath;
+        public string guid;
+        public bool imported;
+        public string mainAssetType;
+        public string[] labels;
+    }
+
+    [Serializable]
+    public class CodexVrCompilationStatusReport
+    {
+        public bool isCompiling;
+        public bool isUpdating;
+        public int diagnosticCount;
+        public int errorCount;
+        public int warningCount;
+        public CodexVrCompilationDiagnostic[] diagnostics;
+    }
+
+    [Serializable]
+    public class CodexVrCompilationDiagnostic
+    {
+        public string severity;
+        public string message;
+        public string filePath;
+        public int line;
+        public int column;
+        public string assemblyName;
+    }
+
+    [Serializable]
+    public class CodexVrEditorConsoleReport
+    {
+        public int totalEntryCount;
+        public int returnedEntryCount;
+        public bool includeStackTrace;
+        public bool isBatchMode;
+        public CodexVrEditorConsoleEntry[] entries;
+    }
+
+    [Serializable]
+    public class CodexVrEditorConsoleEntry
+    {
+        public int index;
+        public string severity;
+        public string message;
+        public string stackTrace;
+        public string filePath;
+        public int line;
+        public int mode;
+    }
+
+    [InitializeOnLoad]
+    public static class CodexVrCompilationDiagnostics
+    {
+        private static readonly List<CodexVrCompilationDiagnostic> Diagnostics = new List<CodexVrCompilationDiagnostic>();
+
+        static CodexVrCompilationDiagnostics()
+        {
+            CompilationPipeline.assemblyCompilationFinished += OnAssemblyCompilationFinished;
+        }
+
+        public static List<CodexVrCompilationDiagnostic> GetDiagnostics(bool includeWarnings, int maxDiagnostics)
+        {
+            return Diagnostics
+                .Where(entry => includeWarnings || !string.Equals(entry.severity, "warning", StringComparison.OrdinalIgnoreCase))
+                .Take(maxDiagnostics)
+                .Select(entry => new CodexVrCompilationDiagnostic
+                {
+                    severity = entry.severity,
+                    message = entry.message,
+                    filePath = entry.filePath,
+                    line = entry.line,
+                    column = entry.column,
+                    assemblyName = entry.assemblyName
+                })
+                .ToList();
+        }
+
+        private static void OnAssemblyCompilationFinished(string assemblyPath, CompilerMessage[] messages)
+        {
+            var assemblyName = Path.GetFileNameWithoutExtension(assemblyPath);
+            Diagnostics.RemoveAll(entry => string.Equals(entry.assemblyName, assemblyName, StringComparison.OrdinalIgnoreCase));
+
+            if (messages == null)
+            {
+                return;
+            }
+
+            foreach (var message in messages)
+            {
+                Diagnostics.Add(new CodexVrCompilationDiagnostic
+                {
+                    severity = message.type == CompilerMessageType.Error ? "error" : "warning",
+                    message = message.message,
+                    filePath = message.file,
+                    line = message.line,
+                    column = message.column,
+                    assemblyName = assemblyName
+                });
+            }
+        }
+    }
+
+    public static class CodexVrEditorConsole
+    {
+        private const int ErrorModeMask = 1 | 16 | 32 | 256 | 2048 | 8192;
+        private const int WarningModeMask = 64 | 512 | 4096;
+
+        public static List<CodexVrEditorConsoleEntry> ReadRecentEntries(int maxEntries, bool includeStackTrace, out int totalEntryCount)
+        {
+            var editorAssembly = typeof(EditorWindow).Assembly;
+            var logEntriesType = editorAssembly.GetType("UnityEditor.LogEntries");
+            var logEntryType = editorAssembly.GetType("UnityEditor.LogEntry");
+            if (logEntriesType == null || logEntryType == null)
+            {
+                throw new InvalidOperationException("Unity Editor Console APIs are unavailable in this Unity version.");
+            }
+
+            var flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var getCount = logEntriesType.GetMethod("GetCount", flags);
+            var getEntry = logEntriesType.GetMethod("GetEntryInternal", flags);
+            if (getCount == null || getEntry == null)
+            {
+                throw new InvalidOperationException("Unity Editor Console APIs do not expose GetCount/GetEntryInternal in this Unity version.");
+            }
+
+            totalEntryCount = Convert.ToInt32(getCount.Invoke(null, null));
+            var firstIndex = Math.Max(0, totalEntryCount - maxEntries);
+            var entries = new List<CodexVrEditorConsoleEntry>();
+            var startGettingEntries = logEntriesType.GetMethod("StartGettingEntries", flags);
+            var endGettingEntries = logEntriesType.GetMethod("EndGettingEntries", flags);
+            startGettingEntries?.Invoke(null, null);
+            try
+            {
+                for (var index = firstIndex; index < totalEntryCount; index++)
+                {
+                    var entry = Activator.CreateInstance(logEntryType);
+                    getEntry.Invoke(null, new[] { (object)index, entry });
+                    var mode = ReadIntMember(entry, "mode");
+                    entries.Add(new CodexVrEditorConsoleEntry
+                    {
+                        index = index,
+                        severity = GetSeverity(mode),
+                        message = ReadStringMember(entry, "message", "condition"),
+                        stackTrace = includeStackTrace ? ReadStringMember(entry, "stackTrace", "callstack") : string.Empty,
+                        filePath = ReadStringMember(entry, "file"),
+                        line = ReadIntMember(entry, "line"),
+                        mode = mode
+                    });
+                }
+            }
+            finally
+            {
+                endGettingEntries?.Invoke(null, null);
+            }
+
+            return entries;
+        }
+
+        private static string GetSeverity(int mode)
+        {
+            if ((mode & ErrorModeMask) != 0)
+            {
+                return "error";
+            }
+            if ((mode & WarningModeMask) != 0)
+            {
+                return "warning";
+            }
+            return "log";
+        }
+
+        private static string ReadStringMember(object entry, params string[] names)
+        {
+            var value = ReadMember(entry, names);
+            return value == null ? string.Empty : Convert.ToString(value);
+        }
+
+        private static int ReadIntMember(object entry, params string[] names)
+        {
+            var value = ReadMember(entry, names);
+            return value == null ? 0 : Convert.ToInt32(value);
+        }
+
+        private static object ReadMember(object entry, params string[] names)
+        {
+            if (entry == null)
+            {
+                return null;
+            }
+
+            var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var entryType = entry.GetType();
+            foreach (var name in names)
+            {
+                var field = entryType.GetField(name, flags);
+                if (field != null)
+                {
+                    return field.GetValue(entry);
+                }
+                var property = entryType.GetProperty(name, flags);
+                if (property != null && property.CanRead)
+                {
+                    return property.GetValue(entry, null);
+                }
+            }
+            return null;
         }
     }
 }
@@ -9354,6 +11093,226 @@ async function runPrefabMutation(options: {
   });
 }
 
+async function runAssetRefresh(options: {
+  projectPath: string;
+  unityPath?: string;
+  assetPaths: string[];
+  forceSynchronousImport: boolean;
+  refreshDatabase: boolean;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  const commandPath = path.join(interopRoot, 'asset-refresh-command.json');
+  const outputPath = path.join(interopRoot, 'asset-refresh-result.json');
+  await fs.mkdir(interopRoot, { recursive: true });
+  await fs.writeFile(
+    commandPath,
+    JSON.stringify(
+      {
+        assetPaths: options.assetPaths,
+        forceSynchronousImport: options.forceSynchronousImport,
+        refreshDatabase: options.refreshDatabase
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_ASSET_REFRESH_METHOD,
+    outputPath,
+    extraArgs: ['-codexVrCommandPath', commandPath],
+    timeoutMs: options.timeoutMs
+  });
+}
+
+async function runCompilationStatus(options: {
+  projectPath: string;
+  unityPath?: string;
+  includeWarnings: boolean;
+  maxDiagnostics: number;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  await fs.mkdir(interopRoot, { recursive: true });
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_COMPILATION_STATUS_METHOD,
+    outputPath: path.join(interopRoot, 'compilation-status-result.json'),
+    extraArgs: [
+      '-codexVrIncludeWarnings',
+      options.includeWarnings ? 'true' : 'false',
+      '-codexVrMaxDiagnostics',
+      String(options.maxDiagnostics)
+    ],
+    timeoutMs: options.timeoutMs
+  });
+}
+
+async function runEditorConsoleReport(options: {
+  projectPath: string;
+  unityPath?: string;
+  maxEntries: number;
+  includeStackTrace: boolean;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  await fs.mkdir(interopRoot, { recursive: true });
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_EDITOR_CONSOLE_METHOD,
+    outputPath: path.join(interopRoot, 'editor-console-report.json'),
+    extraArgs: [
+      '-codexVrMaxEntries',
+      String(options.maxEntries),
+      '-codexVrIncludeStackTrace',
+      options.includeStackTrace ? 'true' : 'false'
+    ],
+    timeoutMs: options.timeoutMs
+  });
+}
+
+async function runAnimationClipReport(options: {
+  projectPath: string;
+  unityPath?: string;
+  animationClipAssetPath: string;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  await fs.mkdir(interopRoot, { recursive: true });
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_ANIMATION_INSPECT_METHOD,
+    outputPath: path.join(interopRoot, 'animation-clip-report.json'),
+    extraArgs: ['-codexVrAnimationClipPath', options.animationClipAssetPath],
+    timeoutMs: options.timeoutMs
+  });
+}
+
+async function runAnimationClipMutation(options: {
+  projectPath: string;
+  unityPath?: string;
+  commandFileName: string;
+  resultFileName: string;
+  command: Record<string, unknown>;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  const commandPath = path.join(interopRoot, options.commandFileName);
+  const outputPath = path.join(interopRoot, options.resultFileName);
+  await fs.mkdir(interopRoot, { recursive: true });
+  await fs.writeFile(commandPath, JSON.stringify(options.command, null, 2), 'utf8');
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_ANIMATION_MUTATION_METHOD,
+    outputPath,
+    extraArgs: ['-codexVrCommandPath', commandPath],
+    timeoutMs: options.timeoutMs
+  });
+}
+
+async function runUnityEditorStatus(options: {
+  projectPath: string;
+  unityPath?: string;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  await fs.mkdir(interopRoot, { recursive: true });
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_EDITOR_STATUS_METHOD,
+    outputPath: path.join(interopRoot, 'editor-status-report.json'),
+    timeoutMs: options.timeoutMs
+  });
+}
+
+async function runUnityEditorCommand(options: {
+  projectPath: string;
+  unityPath?: string;
+  operation: 'play' | 'stop' | 'pause' | 'resume' | 'save_open_scenes';
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  const commandPath = path.join(interopRoot, 'editor-command.json');
+  const outputPath = path.join(interopRoot, 'editor-command-result.json');
+  await fs.mkdir(interopRoot, { recursive: true });
+  await fs.writeFile(commandPath, JSON.stringify({ operation: options.operation }, null, 2), 'utf8');
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_EDITOR_COMMAND_METHOD,
+    outputPath,
+    extraArgs: ['-codexVrCommandPath', commandPath],
+    timeoutMs: options.timeoutMs
+  });
+}
+
+async function runBuildSettingsReport(options: {
+  projectPath: string;
+  unityPath?: string;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  await fs.mkdir(interopRoot, { recursive: true });
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_BUILD_SETTINGS_REPORT_METHOD,
+    outputPath: path.join(interopRoot, 'build-settings-report.json'),
+    timeoutMs: options.timeoutMs
+  });
+}
+
+async function runBuildSettingsMutation(options: {
+  projectPath: string;
+  unityPath?: string;
+  command: Record<string, unknown>;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  const commandPath = path.join(interopRoot, 'build-settings-command.json');
+  const outputPath = path.join(interopRoot, 'build-settings-result.json');
+  await fs.mkdir(interopRoot, { recursive: true });
+  await fs.writeFile(commandPath, JSON.stringify(options.command, null, 2), 'utf8');
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_BUILD_SETTINGS_MUTATION_METHOD,
+    outputPath,
+    extraArgs: ['-codexVrCommandPath', commandPath],
+    timeoutMs: options.timeoutMs
+  });
+}
+
+async function runAssetOperation(options: {
+  projectPath: string;
+  unityPath?: string;
+  command: Record<string, unknown>;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof runUnityBridgeMethod>>> {
+  const interopRoot = path.join(os.tmpdir(), 'codex-unity-vr-bridge', sanitizeAssetNameSegment(path.basename(options.projectPath)));
+  const commandPath = path.join(interopRoot, 'asset-operation-command.json');
+  const outputPath = path.join(interopRoot, 'asset-operation-result.json');
+  await fs.mkdir(interopRoot, { recursive: true });
+  await fs.writeFile(commandPath, JSON.stringify(options.command, null, 2), 'utf8');
+  return runUnityBridgeMethod({
+    projectPath: options.projectPath,
+    unityPath: options.unityPath,
+    executeMethod: BRIDGE_ASSET_OPERATION_METHOD,
+    outputPath,
+    extraArgs: ['-codexVrCommandPath', commandPath],
+    timeoutMs: options.timeoutMs
+  });
+}
+
 async function patchAnimatorControllerParameterDefaults(options: {
   absoluteControllerPath: string;
   parameterName: string;
@@ -9670,6 +11629,93 @@ async function parseUnityCompilationDiagnostics(options: {
   return diagnostics;
 }
 
+function decodeXmlText(value: string): string {
+  return value
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .trim();
+}
+
+function parseXmlAttributes(rawAttributes: string): Record<string, string> {
+  const attributes: Record<string, string> = {};
+  for (const match of rawAttributes.matchAll(/([A-Za-z_:][A-Za-z0-9_.:-]*)="([^"]*)"/g)) {
+    attributes[match[1]] = decodeXmlText(match[2]);
+  }
+  return attributes;
+}
+
+function parseUnityTestResults(xml: string, maxTests: number): {
+  total: number | null;
+  passed: number | null;
+  failed: number | null;
+  skipped: number | null;
+  inconclusive: number | null;
+  durationSeconds: number | null;
+  result: string | null;
+  tests: Array<{
+    name: string;
+    fullName: string;
+    result: string;
+    durationSeconds: number | null;
+    message: string | null;
+    stackTrace: string | null;
+  }>;
+} {
+  const rootMatch = xml.match(/<test-run\b([^>]*)>/i);
+  const root = rootMatch ? parseXmlAttributes(rootMatch[1]) : {};
+  const readNumber = (key: string): number | null => {
+    const rawValue = root[key];
+    if (rawValue == null || rawValue === '') {
+      return null;
+    }
+    const value = Number.parseFloat(rawValue);
+    return Number.isFinite(value) ? value : null;
+  };
+
+  const tests: Array<{
+    name: string;
+    fullName: string;
+    result: string;
+    durationSeconds: number | null;
+    message: string | null;
+    stackTrace: string | null;
+  }> = [];
+  const testCasePattern = /<test-case\b([^>]*?)(?:\/>|>([\s\S]*?)<\/test-case>)/gi;
+  for (const match of xml.matchAll(testCasePattern)) {
+    const attributes = parseXmlAttributes(match[1]);
+    const body = match[2] ?? '';
+    const messageMatch = body.match(/<message>([\s\S]*?)<\/message>/i);
+    const stackTraceMatch = body.match(/<stack-trace>([\s\S]*?)<\/stack-trace>/i);
+    const duration = Number.parseFloat(attributes.duration ?? '');
+    tests.push({
+      name: attributes.name ?? '',
+      fullName: attributes.fullname ?? attributes.name ?? '',
+      result: attributes.result ?? 'Unknown',
+      durationSeconds: Number.isFinite(duration) ? duration : null,
+      message: messageMatch ? decodeXmlText(messageMatch[1]) : null,
+      stackTrace: stackTraceMatch ? decodeXmlText(stackTraceMatch[1]) : null
+    });
+    if (tests.length >= maxTests) {
+      break;
+    }
+  }
+
+  return {
+    total: readNumber('total') ?? readNumber('testcasecount'),
+    passed: readNumber('passed'),
+    failed: readNumber('failed'),
+    skipped: readNumber('skipped'),
+    inconclusive: readNumber('inconclusive'),
+    durationSeconds: readNumber('duration'),
+    result: root.result ?? null,
+    tests
+  };
+}
+
 function buildCompilationNotes(stdout: string, stderr: string, retriedWithoutUpm: boolean): string[] {
   const notes: string[] = [];
   const combined = `${stdout}\n${stderr}`;
@@ -9802,6 +11848,39 @@ function buildCsharpScriptContent(options: {
     .split('\n')
     .map((line) => (line ? `    ${line}` : ''))
     .join('\n')}\n}\n`;
+}
+
+function patchExactTextContent(options: {
+  content: string;
+  search: string;
+  replacement: string;
+  expectedMatches: number;
+  replaceAll: boolean;
+}): { content: string; matchCount: number; replacementCount: number } {
+  if (!options.search) {
+    throw new Error('search must not be empty.');
+  }
+
+  let matchCount = 0;
+  let offset = 0;
+  while (true) {
+    const index = options.content.indexOf(options.search, offset);
+    if (index < 0) {
+      break;
+    }
+    matchCount++;
+    offset = index + options.search.length;
+  }
+
+  if (matchCount !== options.expectedMatches) {
+    throw new Error('Expected ' + options.expectedMatches + ' exact match(es), but found ' + matchCount + '. Read the asset again and provide a more specific search value.');
+  }
+
+  const replacementCount = options.replaceAll ? matchCount : 1;
+  const content = options.replaceAll
+    ? options.content.split(options.search).join(options.replacement)
+    : options.content.replace(options.search, options.replacement);
+  return { content, matchCount, replacementCount };
 }
 
 async function wireInputActionSlots(options: {
@@ -11300,6 +13379,155 @@ server.registerTool(
 );
 
 server.registerTool(
+  'unity_patch_text_asset',
+  {
+    title: 'Patch Unity Text Asset',
+    description: 'Makes a verified exact-text replacement inside a text asset under Assets. The patch fails unless the expected number of matches is found.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      assetPath: z.string().describe('Existing text asset path inside Assets/.'),
+      search: z.string().min(1).describe('Exact existing text to replace.'),
+      replacement: z.string().describe('Replacement text.'),
+      expectedMatches: z.number().int().min(1).optional().describe('Exact number of matches required before patching. Defaults to 1.'),
+      replaceAll: z.boolean().optional().describe('Replace every verified match. Defaults to false, which replaces only the first match.')
+    },
+    outputSchema: {
+      projectPath: z.string(),
+      assetPath: z.string(),
+      absolutePath: z.string(),
+      matchCount: z.number(),
+      replacementCount: z.number(),
+      lineCount: z.number(),
+      byteCount: z.number()
+    }
+  },
+  async ({ path: inputPath, assetPath, search, replacement, expectedMatches, replaceAll }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const resolvedAssetPath = toUnityAssetPath(projectPath, assetPath);
+    if (!resolvedAssetPath || !isSupportedTextAssetExtension(resolvedAssetPath)) {
+      return textResult('assetPath must point to an existing supported text asset inside Assets/.', undefined, true);
+    }
+    const absolutePath = path.join(projectPath, resolvedAssetPath);
+    const currentContent = await readTextFileIfExists(absolutePath);
+    if (currentContent == null) {
+      return textResult('The requested asset could not be read or does not exist.', undefined, true);
+    }
+    try {
+      const patched = patchExactTextContent({
+        content: currentContent,
+        search,
+        replacement,
+        expectedMatches: expectedMatches ?? 1,
+        replaceAll: replaceAll === true
+      });
+      await fs.writeFile(absolutePath, patched.content, 'utf8');
+      const result = {
+        projectPath,
+        assetPath: resolvedAssetPath,
+        absolutePath,
+        matchCount: patched.matchCount,
+        replacementCount: patched.replacementCount,
+        lineCount: patched.content.length === 0 ? 0 : patched.content.split(/\r?\n/).length,
+        byteCount: Buffer.byteLength(patched.content, 'utf8')
+      };
+      return textResult(JSON.stringify(result, null, 2), result);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to patch Unity text asset.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_patch_csharp_script',
+  {
+    title: 'Patch And Import Unity C# Script',
+    description: 'Applies a verified exact-text patch to an existing C# script, then imports it through the Unity Editor bridge so Codex can continue with live compilation diagnostics.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      assetPath: z.string().describe('Existing .cs asset path inside Assets/.'),
+      search: z.string().min(1).describe('Exact existing C# text to replace.'),
+      replacement: z.string().describe('Replacement C# text.'),
+      expectedMatches: z.number().int().min(1).optional().describe('Exact number of matches required before patching. Defaults to 1.'),
+      replaceAll: z.boolean().optional().describe('Replace every verified match. Defaults to false.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      projectPath: z.string(),
+      assetPath: z.string(),
+      absolutePath: z.string(),
+      matchCount: z.number(),
+      replacementCount: z.number(),
+      unityPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      refreshReport: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, assetPath, search, replacement, expectedMatches, replaceAll, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const resolvedAssetPath = toUnityAssetPath(projectPath, assetPath);
+    if (!resolvedAssetPath || path.extname(resolvedAssetPath).toLowerCase() !== '.cs') {
+      return textResult('assetPath must resolve to an existing .cs asset inside Assets/.', undefined, true);
+    }
+    const absolutePath = path.join(projectPath, resolvedAssetPath);
+    const currentContent = await readTextFileIfExists(absolutePath);
+    if (currentContent == null) {
+      return textResult('The requested C# script could not be read or does not exist.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const patched = patchExactTextContent({
+        content: currentContent,
+        search,
+        replacement,
+        expectedMatches: expectedMatches ?? 1,
+        replaceAll: replaceAll === true
+      });
+      await fs.writeFile(absolutePath, patched.content, 'utf8');
+      const run = await runAssetRefresh({
+        projectPath,
+        unityPath,
+        assetPaths: [resolvedAssetPath],
+        forceSynchronousImport: true,
+        refreshDatabase: false,
+        timeoutMs
+      });
+      const result = {
+        projectPath,
+        assetPath: resolvedAssetPath,
+        absolutePath,
+        matchCount: patched.matchCount,
+        replacementCount: patched.replacementCount,
+        unityPath: run.unityPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        refreshReport: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to patch and import Unity C# script.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
   'unity_search_assets',
   {
     title: 'Search Unity Assets',
@@ -11720,6 +13948,983 @@ server.registerTool(
     };
 
     return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, !succeeded);
+  }
+);
+
+server.registerTool(
+  'unity_run_tests',
+  {
+    title: 'Run Unity Tests',
+    description: 'Runs Unity Test Runner in batchmode and returns parsed NUnit test results. Use EditMode for logic and editor tests; the target project must not be open in a live Unity Editor session.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      testPlatform: z.enum(['editmode', 'playmode', 'EditMode', 'PlayMode']).optional().describe('Unity Test Runner platform. Defaults to editmode.'),
+      testFilter: z.string().optional().describe('Optional Unity Test Runner filter for a namespace, fixture, or test.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable. If omitted, the server tries to auto-discover an installed editor.'),
+      maxTests: z.number().int().min(1).max(2000).optional().describe('Maximum parsed test cases to return. Defaults to 500.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      testPlatform: z.enum(['editmode', 'playmode']),
+      testFilter: z.string().nullable(),
+      testResultsPath: z.string(),
+      testResultsExists: z.boolean(),
+      exitCode: z.number(),
+      command: z.string(),
+      usedNoUpmFallback: z.boolean(),
+      succeeded: z.boolean(),
+      summary: z.object({
+        total: z.number().nullable(),
+        passed: z.number().nullable(),
+        failed: z.number().nullable(),
+        skipped: z.number().nullable(),
+        inconclusive: z.number().nullable(),
+        durationSeconds: z.number().nullable(),
+        result: z.string().nullable()
+      }).nullable(),
+      tests: z.array(z.object({
+        name: z.string(),
+        fullName: z.string(),
+        result: z.string(),
+        durationSeconds: z.number().nullable(),
+        message: z.string().nullable(),
+        stackTrace: z.string().nullable()
+      })),
+      stdout: z.string(),
+      stderr: z.string()
+    }
+  },
+  async ({ path: inputPath, testPlatform, testFilter, unityPath, maxTests, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    if (await resolveUnityLiveBridgeStatus(projectPath)) {
+      return textResult('Unity Test Runner batchmode requires the target project to be closed in the live Unity Editor. Stop and close the Editor session, then run the tests again.', undefined, true);
+    }
+    const preferredVersion = await readUnityVersion(projectPath);
+    const install = await resolveUnityExecutable(unityPath, preferredVersion);
+    if (!install) {
+      return textResult('No Unity executable could be resolved. Set UNITY_PATH or pass unityPath explicitly.', undefined, true);
+    }
+
+    const resolvedTestPlatform = (testPlatform ?? 'editmode').toLowerCase() as 'editmode' | 'playmode';
+    const testResultsPath = path.join(getVrInteropRoot(projectPath), 'test-results-' + resolvedTestPlatform.toLowerCase() + '.xml');
+    await fs.mkdir(path.dirname(testResultsPath), { recursive: true });
+    await fs.rm(testResultsPath, { force: true });
+    const args = [
+      '-batchmode',
+      '-projectPath',
+      projectPath,
+      '-runTests',
+      '-testPlatform',
+      resolvedTestPlatform,
+      '-testResults',
+      testResultsPath,
+      '-logFile',
+      '-',
+      ...(testFilter?.trim() ? ['-testFilter', testFilter.trim()] : [])
+    ];
+    const run = await runUnityBatchmodeCommand(install.path, args, timeoutMs ?? 600000);
+    const rawResults = await readTextFileIfExists(testResultsPath);
+    const parsed = rawResults ? parseUnityTestResults(rawResults, maxTests ?? 500) : null;
+    const succeeded = run.exitCode === 0 && rawResults != null && (parsed?.failed == null || parsed.failed === 0);
+    const result = {
+      unityPath: install.path,
+      projectPath,
+      testPlatform: resolvedTestPlatform,
+      testFilter: testFilter?.trim() || null,
+      testResultsPath,
+      testResultsExists: rawResults != null,
+      exitCode: run.exitCode,
+      command: formatUnityCommand(install.path, run.args),
+      usedNoUpmFallback: run.retriedWithoutUpm,
+      succeeded,
+      summary: parsed
+        ? {
+            total: parsed.total,
+            passed: parsed.passed,
+            failed: parsed.failed,
+            skipped: parsed.skipped,
+            inconclusive: parsed.inconclusive,
+            durationSeconds: parsed.durationSeconds,
+            result: parsed.result
+          }
+        : null,
+      tests: parsed?.tests ?? [],
+      stdout: sliceText(run.stdout, 12000),
+      stderr: sliceText(run.stderr, 12000)
+    };
+    return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, !succeeded);
+  }
+);
+
+server.registerTool(
+  'unity_vr_compilation_status',
+  {
+    title: 'Get Unity Live Compilation Status',
+    description: 'Reads compilation state and compiler diagnostics from the open Unity Editor through the bridge, falling back to batchmode when needed.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      includeWarnings: z.boolean().optional().describe('Include compiler warnings. Defaults to true.'),
+      maxDiagnostics: z.number().int().min(1).max(500).optional().describe('Maximum number of diagnostics to return. Defaults to 200.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, unityPath, includeWarnings, maxDiagnostics, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+
+    try {
+      const run = await runCompilationStatus({
+        projectPath,
+        unityPath,
+        includeWarnings: includeWarnings !== false,
+        maxDiagnostics: maxDiagnostics ?? 200,
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to read Unity compilation status.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_editor_console',
+  {
+    title: 'Read Unity Editor Console',
+    description: 'Reads recent Unity Console entries through the bridge, including inferred severity, message, source file, line, and optional stack traces. It prefers the open Editor and falls back to batchmode.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      maxEntries: z.number().int().min(1).max(1000).optional().describe('Maximum recent Console entries to return. Defaults to 200.'),
+      includeStackTrace: z.boolean().optional().describe('Include Console stack traces. Defaults to false.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, maxEntries, includeStackTrace, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const run = await runEditorConsoleReport({
+        projectPath,
+        unityPath,
+        maxEntries: maxEntries ?? 200,
+        includeStackTrace: includeStackTrace === true,
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to read Unity Editor Console.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_duplicate_asset',
+  {
+    title: 'Duplicate Unity Asset',
+    description: 'Duplicates an existing Unity asset through AssetDatabase. The duplicate receives a new GUID and the destination must not already exist.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      sourceAssetPath: z.string().describe('Existing asset file path inside Assets/.'),
+      destinationAssetPath: z.string().describe('New asset file path inside Assets/. Parent folders are created when needed.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      sourceAssetPath: z.string(),
+      destinationAssetPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, sourceAssetPath, destinationAssetPath, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const sourcePath = toUnityAssetPath(projectPath, sourceAssetPath);
+    const destinationPath = toUnityAssetPath(projectPath, destinationAssetPath);
+    if (!sourcePath || !destinationPath || sourcePath === 'Assets' || destinationPath === 'Assets') {
+      return textResult('sourceAssetPath and destinationAssetPath must resolve to asset files inside Assets/.', undefined, true);
+    }
+    if (!(await exists(path.join(projectPath, sourcePath)))) {
+      return textResult('sourceAssetPath does not exist.', undefined, true);
+    }
+    if (await exists(path.join(projectPath, destinationPath))) {
+      return textResult('destinationAssetPath already exists.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const run = await runAssetOperation({
+        projectPath,
+        unityPath,
+        command: { operation: 'duplicate', sourceAssetPath: sourcePath, destinationAssetPath: destinationPath },
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        sourceAssetPath: sourcePath,
+        destinationAssetPath: destinationPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to duplicate Unity asset.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_move_asset',
+  {
+    title: 'Move Unity Asset',
+    description: 'Moves or renames an existing Unity asset through AssetDatabase. The GUID is preserved so serialized references remain valid.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      sourceAssetPath: z.string().describe('Existing asset file path inside Assets/.'),
+      destinationAssetPath: z.string().describe('New asset file path inside Assets/. Parent folders are created when needed.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      sourceAssetPath: z.string(),
+      destinationAssetPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, sourceAssetPath, destinationAssetPath, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const sourcePath = toUnityAssetPath(projectPath, sourceAssetPath);
+    const destinationPath = toUnityAssetPath(projectPath, destinationAssetPath);
+    if (!sourcePath || !destinationPath || sourcePath === 'Assets' || destinationPath === 'Assets') {
+      return textResult('sourceAssetPath and destinationAssetPath must resolve to asset files inside Assets/.', undefined, true);
+    }
+    if (!(await exists(path.join(projectPath, sourcePath)))) {
+      return textResult('sourceAssetPath does not exist.', undefined, true);
+    }
+    if (await exists(path.join(projectPath, destinationPath))) {
+      return textResult('destinationAssetPath already exists.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const run = await runAssetOperation({
+        projectPath,
+        unityPath,
+        command: { operation: 'move', sourceAssetPath: sourcePath, destinationAssetPath: destinationPath },
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        sourceAssetPath: sourcePath,
+        destinationAssetPath: destinationPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to move Unity asset.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_create_asset_folder',
+  {
+    title: 'Create Unity Asset Folder',
+    description: 'Creates an Assets subfolder through AssetDatabase, including any missing parent folders. Safe to call when the folder already exists.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      folderPath: z.string().describe('Folder path inside Assets/, for example Assets/Art/Materials.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      folderPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, folderPath, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const resolvedFolderPath = toUnityAssetPath(projectPath, folderPath);
+    if (!resolvedFolderPath || resolvedFolderPath === 'Assets') {
+      return textResult('folderPath must resolve to a subfolder inside Assets/.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const run = await runAssetOperation({
+        projectPath,
+        unityPath,
+        command: { operation: 'create_folder', assetPath: resolvedFolderPath },
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        folderPath: resolvedFolderPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to create Unity asset folder.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_delete_asset',
+  {
+    title: 'Delete Unity Asset',
+    description: 'Deletes one existing asset through AssetDatabase. Folders are deliberately rejected and confirmDelete=true is required.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      assetPath: z.string().describe('Existing individual asset file path inside Assets/. Folders are not supported.'),
+      confirmDelete: z.literal(true).describe('Required explicit confirmation before deleting the asset.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      assetPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, assetPath, confirmDelete, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const resolvedAssetPath = toUnityAssetPath(projectPath, assetPath);
+    if (!resolvedAssetPath || resolvedAssetPath === 'Assets') {
+      return textResult('assetPath must resolve to an individual asset inside Assets/.', undefined, true);
+    }
+    const absoluteAssetPath = path.join(projectPath, resolvedAssetPath);
+    if (!(await exists(absoluteAssetPath))) {
+      return textResult('assetPath does not exist.', undefined, true);
+    }
+    if ((await fs.stat(absoluteAssetPath)).isDirectory()) {
+      return textResult('Folders cannot be deleted by this tool.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const run = await runAssetOperation({
+        projectPath,
+        unityPath,
+        command: { operation: 'delete', assetPath: resolvedAssetPath, confirmDelete },
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        assetPath: resolvedAssetPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to delete Unity asset.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_inspect_asset_dependencies',
+  {
+    title: 'Inspect Unity Asset Dependencies',
+    description: 'Returns dependencies resolved by AssetDatabase for one asset. Use this before moving or deleting assets to understand Unity-level dependencies beyond text serialization.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      assetPath: z.string().describe('Existing individual asset path inside Assets/. Folders are not supported.'),
+      recursive: z.boolean().optional().describe('Include transitive dependencies. Defaults to true.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(), projectPath: z.string(), assetPath: z.string(), transport: z.enum(['live', 'batchmode']), exitCode: z.number(), command: z.string(), stdout: z.string(), stderr: z.string(), report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, assetPath, recursive, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) return textResult('No Unity project was found from the provided path.', undefined, true);
+    const resolvedAssetPath = toUnityAssetPath(projectPath, assetPath);
+    if (!resolvedAssetPath || resolvedAssetPath === 'Assets') return textResult('assetPath must resolve to an individual asset inside Assets/.', undefined, true);
+    const absoluteAssetPath = path.join(projectPath, resolvedAssetPath);
+    if (!(await exists(absoluteAssetPath)) || (await fs.stat(absoluteAssetPath)).isDirectory()) return textResult('assetPath must identify an existing individual asset, not a folder.', undefined, true);
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    try {
+      const run = await runAssetOperation({ projectPath, unityPath, command: { operation: 'dependencies', assetPath: resolvedAssetPath, recursiveDependencies: recursive !== false }, timeoutMs });
+      const result = { unityPath: run.unityPath, projectPath, assetPath: resolvedAssetPath, transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode', exitCode: run.exitCode, command: run.command, stdout: run.stdout, stderr: run.stderr, report: run.output };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to inspect Unity asset dependencies.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_refresh_assets',
+  {
+    title: 'Refresh Unity Assets In Editor',
+    description: 'Imports changed assets through the Unity Editor AssetDatabase so scripts, prefabs, materials, and other assets are immediately recognized during a live Codex workflow.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      assetPaths: z.array(z.string()).min(1).max(200).describe('Asset paths inside Assets/ to import.'),
+      forceSynchronousImport: z.boolean().optional().describe('Wait for each AssetDatabase import before returning. Defaults to true.'),
+      refreshDatabase: z.boolean().optional().describe('Also refresh the whole AssetDatabase after importing the listed paths. Defaults to false.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      assetPaths: z.array(z.string()),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, assetPaths, forceSynchronousImport, refreshDatabase, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+
+    const normalizedAssetPaths = uniqueStrings(
+      assetPaths
+        .map((assetPath) => toUnityAssetPath(projectPath, assetPath))
+        .filter((assetPath): assetPath is string => Boolean(assetPath))
+    );
+    if (normalizedAssetPaths.length !== assetPaths.length || normalizedAssetPaths.some((assetPath) => !assetPath.startsWith('Assets/'))) {
+      return textResult('Every assetPath must resolve to a file inside the Unity project Assets folder.', undefined, true);
+    }
+
+    for (const assetPath of normalizedAssetPaths) {
+      if (!(await exists(path.join(projectPath, assetPath)))) {
+        return textResult(`The requested asset does not exist: ${assetPath}`, undefined, true);
+      }
+    }
+
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+
+    try {
+      const run = await runAssetRefresh({
+        projectPath,
+        unityPath,
+        assetPaths: normalizedAssetPaths,
+        forceSynchronousImport: forceSynchronousImport !== false,
+        refreshDatabase: refreshDatabase === true,
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        assetPaths: normalizedAssetPaths,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to refresh Unity assets.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_write_csharp_script',
+  {
+    title: 'Write And Import Unity C# Script',
+    description: 'Creates or updates a C# script under Assets, then imports it through the Unity Editor so natural-language code changes enter the live Unity development loop immediately.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      assetPath: z.string().describe('Target .cs asset path inside Assets/.'),
+      content: z.string().describe('Complete UTF-8 C# source content.'),
+      overwriteExisting: z.boolean().optional().describe('Overwrite an existing script when true. Defaults to false.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      projectPath: z.string(),
+      assetPath: z.string(),
+      absolutePath: z.string(),
+      overwritten: z.boolean(),
+      unityPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      refreshReport: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, assetPath, content, overwriteExisting, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+
+    const resolvedAssetPath = toUnityAssetPath(projectPath, assetPath);
+    if (!resolvedAssetPath || path.extname(resolvedAssetPath).toLowerCase() !== '.cs') {
+      return textResult('assetPath must resolve to a .cs file inside the Unity project Assets folder.', undefined, true);
+    }
+
+    const absolutePath = path.join(projectPath, resolvedAssetPath);
+    const alreadyExists = await exists(absolutePath);
+    if (alreadyExists && overwriteExisting !== true) {
+      return textResult('A script already exists at the requested assetPath. Set overwriteExisting=true to replace it.', undefined, true);
+    }
+
+    await fs.mkdir(path.dirname(absolutePath), { recursive: true });
+    await fs.writeFile(absolutePath, content, 'utf8');
+
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(`The script was written, but the bridge is unavailable: ${bridgeStatus.message ?? 'unknown bridge error'}`, undefined, true);
+    }
+
+    try {
+      const run = await runAssetRefresh({
+        projectPath,
+        unityPath,
+        assetPaths: [resolvedAssetPath],
+        forceSynchronousImport: true,
+        refreshDatabase: false,
+        timeoutMs
+      });
+      const result = {
+        projectPath,
+        assetPath: resolvedAssetPath,
+        absolutePath,
+        overwritten: alreadyExists,
+        unityPath: run.unityPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        refreshReport: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? `The script was written, but Unity import failed: ${error.message}` : 'The script was written, but Unity import failed.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_inspect_build_settings',
+  {
+    title: 'Inspect Unity Build Settings',
+    description: 'Lists the Unity scenes registered in Build Settings, in their build order and with enabled state.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const run = await runBuildSettingsReport({ projectPath, unityPath, timeoutMs });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to inspect Unity Build Settings.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_set_build_scene',
+  {
+    title: 'Set Unity Build Scene',
+    description: 'Adds, reorders, enables, disables, or removes a scene from Unity Build Settings through the Editor bridge.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      operation: z.enum(['add_or_update_scene', 'set_scene_enabled', 'remove_scene']).describe('Requested Build Settings operation.'),
+      scenePath: z.string().describe('Existing .unity asset path inside Assets/.'),
+      enabled: z.boolean().optional().describe('Enabled state for add_or_update_scene or set_scene_enabled. Defaults to true.'),
+      index: z.number().int().min(0).optional().describe('Optional build order index when adding or updating a scene.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      scenePath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, operation, scenePath, enabled, index, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const resolvedScenePath = toUnityAssetPath(projectPath, scenePath);
+    if (!resolvedScenePath || path.extname(resolvedScenePath).toLowerCase() !== '.unity' || !(await exists(path.join(projectPath, resolvedScenePath)))) {
+      return textResult('scenePath must resolve to an existing .unity asset inside the Unity project Assets folder.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const run = await runBuildSettingsMutation({
+        projectPath,
+        unityPath,
+        command: {
+          operation,
+          scenePath: resolvedScenePath,
+          enabled: enabled !== false,
+          hasIndex: typeof index === 'number',
+          index: index ?? 0
+        },
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        scenePath: resolvedScenePath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to update Unity Build Settings.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_editor_status',
+  {
+    title: 'Get Unity Editor Live Status',
+    description: 'Reports Play Mode, compilation state, active scene, and all open scenes. It uses the open Unity Editor when available.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const run = await runUnityEditorStatus({ projectPath, unityPath, timeoutMs });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to read Unity Editor status.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_editor_control',
+  {
+    title: 'Control Unity Editor Play Mode',
+    description: 'Starts, stops, pauses, or resumes Play Mode in the currently open Unity Editor. Requires a live bridge and never falls back to batchmode.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      operation: z.enum(['play', 'stop', 'pause', 'resume']).describe('Requested Unity Editor Play Mode operation.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(600000).optional().describe('Live bridge timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.literal('live-editor'),
+      projectPath: z.string(),
+      transport: z.literal('live'),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, operation, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    if (!(await resolveUnityLiveBridgeStatus(projectPath))) {
+      return textResult('Unity Editor live mode is required for Play Mode control. Open the target project in Unity and wait for unity_vr_bridge_status to report liveAvailable=true.', undefined, true);
+    }
+    try {
+      const run = await runUnityEditorCommand({ projectPath, operation, timeoutMs });
+      const result = {
+        unityPath: 'live-editor' as const,
+        projectPath,
+        transport: 'live' as const,
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to control Unity Editor Play Mode.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_save_open_scenes',
+  {
+    title: 'Save Open Unity Scenes',
+    description: 'Saves every dirty open scene with an existing asset path in the open Unity Editor. Requires a live bridge and skips untitled scenes.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(600000).optional().describe('Live bridge timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.literal('live-editor'),
+      projectPath: z.string(),
+      transport: z.literal('live'),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    if (!(await resolveUnityLiveBridgeStatus(projectPath))) {
+      return textResult('Unity Editor live mode is required to save its currently open scenes. Open the target project in Unity and wait for unity_vr_bridge_status to report liveAvailable=true.', undefined, true);
+    }
+    try {
+      const run = await runUnityEditorCommand({ projectPath, operation: 'save_open_scenes', timeoutMs });
+      const result = {
+        unityPath: 'live-editor' as const,
+        projectPath,
+        transport: 'live' as const,
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to save open Unity scenes.', undefined, true);
+    }
   }
 );
 
@@ -13664,6 +16869,334 @@ server.registerTool(
 );
 
 server.registerTool(
+  'unity_vr_animation_inspect_clip',
+  {
+    title: 'Inspect Unity Animation Clip',
+    description: 'Inspects float curve bindings, keyframes, and animation events in an AnimationClip through the Unity Editor bridge.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      animationClipAssetPath: z.string().describe('AnimationClip .anim asset path inside Assets/.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      animationClipAssetPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, animationClipAssetPath, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+
+    const resolvedAnimationClipPath = toUnityAssetPath(projectPath, animationClipAssetPath);
+    if (!resolvedAnimationClipPath || path.extname(resolvedAnimationClipPath).toLowerCase() !== '.anim') {
+      return textResult('animationClipAssetPath must resolve to a .anim asset inside the Unity project Assets folder.', undefined, true);
+    }
+
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+
+    try {
+      const run = await runAnimationClipReport({
+        projectPath,
+        unityPath,
+        animationClipAssetPath: resolvedAnimationClipPath,
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        animationClipAssetPath: resolvedAnimationClipPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to inspect Unity AnimationClip.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_animation_set_float_curve',
+  {
+    title: 'Set Unity Animation Float Curve',
+    description: 'Creates or replaces a float curve in an AnimationClip. Use Transform with m_LocalPosition.x/y/z, m_LocalRotation.x/y/z/w, or m_LocalScale.x/y/z for transform animation.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      animationClipAssetPath: z.string().describe('AnimationClip .anim asset path inside Assets/.'),
+      bindingPath: z.string().optional().describe('Relative hierarchy path from the Animator object. Leave empty to animate the Animator object itself.'),
+      componentType: z.string().describe('Component type name, for example Transform, UnityEngine.Light, or a custom MonoBehaviour type.'),
+      propertyName: z.string().describe('Serialized animation property name, for example m_LocalPosition.y or m_Intensity.'),
+      keyframes: z.array(z.object({
+        time: z.number().min(0),
+        value: z.number(),
+        inTangent: z.number().optional(),
+        outTangent: z.number().optional()
+      })).min(1).max(1000).describe('Keyframes that replace the complete target curve.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      animationClipAssetPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, animationClipAssetPath, bindingPath, componentType, propertyName, keyframes, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+
+    const resolvedAnimationClipPath = toUnityAssetPath(projectPath, animationClipAssetPath);
+    if (!resolvedAnimationClipPath || path.extname(resolvedAnimationClipPath).toLowerCase() !== '.anim') {
+      return textResult('animationClipAssetPath must resolve to a .anim asset inside the Unity project Assets folder.', undefined, true);
+    }
+
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+
+    try {
+      const run = await runAnimationClipMutation({
+        projectPath,
+        unityPath,
+        commandFileName: 'animation-set-float-curve-command.json',
+        resultFileName: 'animation-set-float-curve-result.json',
+        command: {
+          operation: 'set_float_curve',
+          animationClipAssetPath: resolvedAnimationClipPath,
+          bindingPath: bindingPath ?? '',
+          componentType,
+          propertyName,
+          keyframes: keyframes.map((keyframe) => ({
+            time: keyframe.time,
+            value: keyframe.value,
+            inTangent: keyframe.inTangent ?? 0,
+            outTangent: keyframe.outTangent ?? 0
+          }))
+        },
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        animationClipAssetPath: resolvedAnimationClipPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to set Unity AnimationClip float curve.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_animation_set_object_reference_curve',
+  {
+    title: 'Set Unity Animation Object Reference Curve',
+    description: 'Creates or replaces an object reference curve in an AnimationClip, for example SpriteRenderer.m_Sprite or a component material reference. Omit assetPath on a keyframe to set a null reference.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      animationClipAssetPath: z.string().describe('AnimationClip .anim asset path inside Assets/.'),
+      bindingPath: z.string().optional().describe('Relative hierarchy path from the Animator object. Leave empty to animate the Animator object itself.'),
+      componentType: z.string().describe('Component type name, for example UnityEngine.SpriteRenderer or a custom MonoBehaviour type.'),
+      propertyName: z.string().describe('Serialized object-reference property name, for example m_Sprite.'),
+      keyframes: z.array(z.object({
+        time: z.number().min(0),
+        assetPath: z.string().optional().describe('Asset path inside Assets/. Omit to set a null reference at this keyframe.')
+      })).min(1).max(1000).describe('Keyframes that replace the complete object reference curve.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      animationClipAssetPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, animationClipAssetPath, bindingPath, componentType, propertyName, keyframes, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+    const resolvedAnimationClipPath = toUnityAssetPath(projectPath, animationClipAssetPath);
+    if (!resolvedAnimationClipPath || path.extname(resolvedAnimationClipPath).toLowerCase() !== '.anim') {
+      return textResult('animationClipAssetPath must resolve to a .anim asset inside the Unity project Assets folder.', undefined, true);
+    }
+    const resolvedKeyframes: Array<{ time: number; assetPath: string }> = [];
+    for (const keyframe of keyframes) {
+      if (!keyframe.assetPath) {
+        resolvedKeyframes.push({ time: keyframe.time, assetPath: '' });
+        continue;
+      }
+      const resolvedAssetPath = toUnityAssetPath(projectPath, keyframe.assetPath);
+      if (!resolvedAssetPath || resolvedAssetPath === 'Assets') {
+        return textResult('Each keyframe assetPath must resolve to an asset inside Assets/.', undefined, true);
+      }
+      if (!(await exists(path.join(projectPath, resolvedAssetPath)))) {
+        return textResult(`Object reference asset does not exist: ${resolvedAssetPath}`, undefined, true);
+      }
+      resolvedKeyframes.push({ time: keyframe.time, assetPath: resolvedAssetPath });
+    }
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+    try {
+      const run = await runAnimationClipMutation({
+        projectPath,
+        unityPath,
+        commandFileName: 'animation-set-object-reference-curve-command.json',
+        resultFileName: 'animation-set-object-reference-curve-result.json',
+        command: {
+          operation: 'set_object_reference_curve',
+          animationClipAssetPath: resolvedAnimationClipPath,
+          bindingPath: bindingPath ?? '',
+          componentType,
+          propertyName,
+          objectReferenceKeyframes: resolvedKeyframes
+        },
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        animationClipAssetPath: resolvedAnimationClipPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to set Unity AnimationClip object reference curve.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_animation_add_event',
+  {
+    title: 'Add Unity Animation Event',
+    description: 'Adds an AnimationEvent to a clip. The target function must exist on a component attached to the animated GameObject at playback.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      animationClipAssetPath: z.string().describe('AnimationClip .anim asset path inside Assets/.'),
+      functionName: z.string().min(1).describe('Method name Unity should call when the event time is reached.'),
+      time: z.number().min(0).describe('Event time in seconds.'),
+      stringParameter: z.string().optional().describe('Optional string parameter.'),
+      floatParameter: z.number().optional().describe('Optional float parameter. Defaults to 0.'),
+      intParameter: z.number().int().optional().describe('Optional integer parameter. Defaults to 0.'),
+      replaceExistingAtSameTime: z.boolean().optional().describe('Replace an existing event with the same function name and time. Defaults to true.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable for the batchmode fallback.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Bridge or batchmode timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      animationClipAssetPath: z.string(),
+      transport: z.enum(['live', 'batchmode']),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      report: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, animationClipAssetPath, functionName, time, stringParameter, floatParameter, intParameter, replaceExistingAtSameTime, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+
+    const resolvedAnimationClipPath = toUnityAssetPath(projectPath, animationClipAssetPath);
+    if (!resolvedAnimationClipPath || path.extname(resolvedAnimationClipPath).toLowerCase() !== '.anim') {
+      return textResult('animationClipAssetPath must resolve to a .anim asset inside the Unity project Assets folder.', undefined, true);
+    }
+
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+
+    try {
+      const run = await runAnimationClipMutation({
+        projectPath,
+        unityPath,
+        commandFileName: 'animation-add-event-command.json',
+        resultFileName: 'animation-add-event-result.json',
+        command: {
+          operation: 'add_event',
+          animationClipAssetPath: resolvedAnimationClipPath,
+          functionName,
+          eventTime: time,
+          stringParameter,
+          floatParameter: floatParameter ?? 0,
+          intParameter: intParameter ?? 0,
+          replaceExistingEvent: replaceExistingAtSameTime !== false
+        },
+        timeoutMs
+      });
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        animationClipAssetPath: resolvedAnimationClipPath,
+        transport: run.unityPath === 'live-editor' ? 'live' : 'batchmode',
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        report: run.output
+      };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to add Unity AnimationEvent.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
   'unity_vr_scene_create_animation_clip',
   {
     title: 'Create Unity Animation Clip Asset',
@@ -13937,6 +17470,78 @@ server.registerTool(
       return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
     } catch (error) {
       return textResult(error instanceof Error ? error.message : 'Failed to add animator state to controller.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_scene_remove_animator_state',
+  {
+    title: 'Remove Animator State From Controller',
+    description: 'Removes an existing state from an AnimatorController. The bridge rejects removing the only state and reassigns the default state when necessary.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      scenePath: z.string().describe('Path to a scene file, absolute or relative to the project root. Used as the Editor scene context for the bridge.'),
+      animatorControllerAssetPath: z.string().describe('AnimatorController asset path inside the Unity project Assets folder.'),
+      stateName: z.string().describe('Existing Animator state name to remove.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable. If omitted, the server tries to auto-discover an installed editor.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Process timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(), projectPath: z.string(), scenePath: z.string(), exitCode: z.number(), command: z.string(), stdout: z.string(), stderr: z.string(), result: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, scenePath, animatorControllerAssetPath, stateName, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) return textResult('No Unity project was found from the provided path.', undefined, true);
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    const resolvedScenePath = await resolveProjectFilePath(projectPath, scenePath);
+    const resolvedControllerPath = toUnityAssetPath(projectPath, animatorControllerAssetPath);
+    if (!resolvedScenePath || !resolvedControllerPath) return textResult('scenePath and animatorControllerAssetPath must resolve inside the Unity project.', undefined, true);
+    try {
+      const run = await runSceneMutation({ projectPath, unityPath, commandFileName: 'scene-remove-animator-state-command.json', resultFileName: 'scene-remove-animator-state-result.json', command: { operation: 'remove_animator_state', scenePath: resolvedScenePath, animatorControllerAssetPath: resolvedControllerPath, stateName }, timeoutMs });
+      const result = { unityPath: run.unityPath, projectPath, scenePath: resolvedScenePath, exitCode: run.exitCode, command: run.command, stdout: run.stdout, stderr: run.stderr, result: run.output };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to remove Animator state from controller.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_scene_remove_animator_parameter',
+  {
+    title: 'Remove Animator Parameter From Controller',
+    description: 'Removes an existing parameter from an AnimatorController. Existing transition conditions that use it must be updated separately.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      scenePath: z.string().describe('Path to a scene file, absolute or relative to the project root. Used as the Editor scene context for the bridge.'),
+      animatorControllerAssetPath: z.string().describe('AnimatorController asset path inside the Unity project Assets folder.'),
+      parameterName: z.string().describe('Existing Animator parameter name to remove.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable. If omitted, the server tries to auto-discover an installed editor.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Process timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(), projectPath: z.string(), scenePath: z.string(), exitCode: z.number(), command: z.string(), stdout: z.string(), stderr: z.string(), result: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, scenePath, animatorControllerAssetPath, parameterName, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) return textResult('No Unity project was found from the provided path.', undefined, true);
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    const resolvedScenePath = await resolveProjectFilePath(projectPath, scenePath);
+    const resolvedControllerPath = toUnityAssetPath(projectPath, animatorControllerAssetPath);
+    if (!resolvedScenePath || !resolvedControllerPath) return textResult('scenePath and animatorControllerAssetPath must resolve inside the Unity project.', undefined, true);
+    try {
+      const run = await runSceneMutation({ projectPath, unityPath, commandFileName: 'scene-remove-animator-parameter-command.json', resultFileName: 'scene-remove-animator-parameter-result.json', command: { operation: 'remove_animator_parameter', scenePath: resolvedScenePath, animatorControllerAssetPath: resolvedControllerPath, parameterName }, timeoutMs });
+      const result = { unityPath: run.unityPath, projectPath, scenePath: resolvedScenePath, exitCode: run.exitCode, command: run.command, stdout: run.stdout, stderr: run.stderr, result: run.output };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to remove Animator parameter from controller.', undefined, true);
     }
   }
 );
@@ -14397,6 +18002,48 @@ server.registerTool(
       return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
     } catch (error) {
       return textResult(error instanceof Error ? error.message : 'Failed to add animator transition.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_scene_remove_animator_transition',
+  {
+    title: 'Remove Animator Transition From Controller',
+    description: 'Removes a state-to-state or Any State transition. If several transitions have the same destination, transitionIndex selects the zero-based match.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      scenePath: z.string().describe('Path to a scene file, absolute or relative to the project root. Used as the Editor scene context for the bridge.'),
+      animatorControllerAssetPath: z.string().describe('AnimatorController asset path inside the Unity project Assets folder.'),
+      fromStateName: z.string().optional().describe('Source state name. Required unless useAnyStateTransition=true.'),
+      toStateName: z.string().describe('Destination state name.'),
+      useAnyStateTransition: z.boolean().optional().describe('Remove an Any State transition instead of a state-to-state transition.'),
+      transitionIndex: z.number().int().min(0).optional().describe('Zero-based index among transitions with the same destination. Defaults to 0.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable. If omitted, the server tries to auto-discover an installed editor.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Process timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(), projectPath: z.string(), scenePath: z.string(), exitCode: z.number(), command: z.string(), stdout: z.string(), stderr: z.string(), result: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, scenePath, animatorControllerAssetPath, fromStateName, toStateName, useAnyStateTransition, transitionIndex, unityPath, installIfMissing, timeoutMs }) => {
+    if (!useAnyStateTransition && !fromStateName) {
+      return textResult('fromStateName is required unless useAnyStateTransition is true.', undefined, true);
+    }
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) return textResult('No Unity project was found from the provided path.', undefined, true);
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    const resolvedScenePath = await resolveProjectFilePath(projectPath, scenePath);
+    const resolvedControllerPath = toUnityAssetPath(projectPath, animatorControllerAssetPath);
+    if (!resolvedScenePath || !resolvedControllerPath) return textResult('scenePath and animatorControllerAssetPath must resolve inside the Unity project.', undefined, true);
+    try {
+      const run = await runSceneMutation({ projectPath, unityPath, commandFileName: 'scene-remove-animator-transition-command.json', resultFileName: 'scene-remove-animator-transition-result.json', command: { operation: 'remove_animator_transition', scenePath: resolvedScenePath, animatorControllerAssetPath: resolvedControllerPath, fromStateName: fromStateName ?? '', toStateName, useAnyStateTransition: useAnyStateTransition === true, arrayIndex: transitionIndex ?? 0 }, timeoutMs });
+      const result = { unityPath: run.unityPath, projectPath, scenePath: resolvedScenePath, exitCode: run.exitCode, command: run.command, stdout: run.stdout, stderr: run.stderr, result: run.output };
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to remove Animator transition.', undefined, true);
     }
   }
 );
@@ -16911,6 +20558,106 @@ server.registerTool(
       return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
     } catch (error) {
       return textResult(error instanceof Error ? error.message : 'Failed to configure XR grab interactable.', undefined, true);
+    }
+  }
+);
+
+server.registerTool(
+  'unity_vr_scene_configure_two_hand_grab',
+  {
+    title: 'Configure Stable Two-Hand XR Grab',
+    description: 'Configures an XRGrabInteractable, kinematic Rigidbody, and a project two-hand scale component for stable one-hand movement and two-hand scaling.',
+    inputSchema: {
+      path: z.string().optional().describe('File or directory inside a Unity project. Defaults to the current working directory.'),
+      scenePath: z.string().describe('Path to the scene file, absolute or relative to the project root.'),
+      objectPath: z.string().describe('GameObject hierarchy path to configure.'),
+      twoHandScaleComponentType: z.string().optional().describe('Fully-qualified two-hand scale MonoBehaviour type. Defaults to PatientAR.XRTwoHandScale.'),
+      enableSingleHandTranslation: z.boolean().optional().describe('Allow one-hand translation. Defaults to true.'),
+      enableSingleHandRotation: z.boolean().optional().describe('Allow one-hand rotation. Defaults to true.'),
+      enableTwoHandTranslation: z.boolean().optional().describe('Allow two-hand translation. Defaults to true.'),
+      enableTwoHandRotation: z.boolean().optional().describe('Allow two-hand rotation. Defaults to false.'),
+      enableTwoHandScaling: z.boolean().optional().describe('Allow two-hand scaling. Defaults to true.'),
+      minScale: z.number().positive().optional().describe('Minimum local scale multiplier. Defaults to 0.2.'),
+      maxScale: z.number().positive().optional().describe('Maximum local scale multiplier. Defaults to 3.'),
+      positionSmoothing: z.number().nonnegative().optional().describe('Position smoothing. Defaults to 20.'),
+      rotationSmoothing: z.number().nonnegative().optional().describe('Rotation smoothing. Defaults to 20.'),
+      scaleSmoothing: z.number().nonnegative().optional().describe('Scale smoothing. Defaults to 15.'),
+      unityPath: z.string().optional().describe('Explicit path to Unity executable. If omitted, the server tries to auto-discover an installed editor.'),
+      installIfMissing: z.boolean().optional().describe('Automatically installs or refreshes the bridge package when needed. Defaults to true.'),
+      timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Process timeout in milliseconds.')
+    },
+    outputSchema: {
+      unityPath: z.string(),
+      projectPath: z.string(),
+      scenePath: z.string(),
+      exitCode: z.number(),
+      command: z.string(),
+      stdout: z.string(),
+      stderr: z.string(),
+      result: z.any().nullable()
+    }
+  },
+  async ({ path: inputPath, scenePath, objectPath, twoHandScaleComponentType, enableSingleHandTranslation, enableSingleHandRotation, enableTwoHandTranslation, enableTwoHandRotation, enableTwoHandScaling, minScale, maxScale, positionSmoothing, rotationSmoothing, scaleSmoothing, unityPath, installIfMissing, timeoutMs }) => {
+    const projectPath = await findUnityProject(inputPath);
+    if (!projectPath) {
+      return textResult('No Unity project was found from the provided path.', undefined, true);
+    }
+
+    const bridgeStatus = await ensureVrBridgeAvailable(projectPath, installIfMissing !== false);
+    if (!bridgeStatus.available) {
+      return textResult(bridgeStatus.message ?? 'The Unity VR bridge is unavailable in the target project.', undefined, true);
+    }
+
+    const resolvedScenePath = await resolveProjectFilePath(projectPath, scenePath);
+    if (!resolvedScenePath) {
+      return textResult('The provided scenePath could not be resolved inside the Unity project.', undefined, true);
+    }
+
+    const resolvedMinScale = minScale ?? 0.2;
+    const resolvedMaxScale = maxScale ?? 3;
+    if (resolvedMinScale > resolvedMaxScale) {
+      return textResult('minScale cannot be greater than maxScale.', undefined, true);
+    }
+
+    try {
+      const run = await runSceneMutation({
+        projectPath,
+        unityPath,
+        commandFileName: 'scene-configure-xr-two-hand-grab-command.json',
+        resultFileName: 'scene-configure-xr-two-hand-grab-result.json',
+        command: {
+          operation: 'configure_xr_two_hand_grab',
+          scenePath: resolvedScenePath,
+          objectPath,
+          twoHandScaleComponentType: twoHandScaleComponentType ?? 'PatientAR.XRTwoHandScale',
+          enableSingleHandTranslation: enableSingleHandTranslation ?? true,
+          enableSingleHandRotation: enableSingleHandRotation ?? true,
+          enableTwoHandTranslation: enableTwoHandTranslation ?? true,
+          enableTwoHandRotation: enableTwoHandRotation ?? false,
+          enableTwoHandScaling: enableTwoHandScaling ?? true,
+          minScale: resolvedMinScale,
+          maxScale: resolvedMaxScale,
+          positionSmoothing: positionSmoothing ?? 20,
+          rotationSmoothing: rotationSmoothing ?? 20,
+          scaleSmoothing: scaleSmoothing ?? 15
+        },
+        timeoutMs
+      });
+
+      const result = {
+        unityPath: run.unityPath,
+        projectPath,
+        scenePath: resolvedScenePath,
+        exitCode: run.exitCode,
+        command: run.command,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        result: run.output
+      };
+
+      return textResult(sliceText(JSON.stringify(result, null, 2), 18000), result, run.exitCode !== 0 || !run.output);
+    } catch (error) {
+      return textResult(error instanceof Error ? error.message : 'Failed to configure stable two-hand XR grab.', undefined, true);
     }
   }
 );

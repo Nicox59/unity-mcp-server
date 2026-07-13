@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -67,7 +68,7 @@ namespace Codex.UnityVrBridge.Editor
                 topLevelAssetDirectories = GetTopLevelAssetDirectories(),
                 vendorMarkers = GetVendorMarkers(),
                 bridgeInstalled = true,
-                bridgeVersion = "0.22.3"
+                bridgeVersion = "0.34.0"
             };
 
             var buildScenes = new HashSet<string>(EditorBuildSettings.scenes.Select(scene => scene.path));

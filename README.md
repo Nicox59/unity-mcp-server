@@ -136,6 +136,8 @@ Cuando instalas el bridge con `unity_vr_install_bridge`, el MCP registra una dep
 <Proyecto>/Temp/CodexVrBridge/live-status.json
 ```
 
+El paquete se mantiene una sola vez en este repositorio, en `.generated/com.codex.unity-vr-bridge`; no se copian scripts ni archivos `.meta` a `Assets`. Cada proyecto que necesite inspeccion o mutacion live debe tener solamente la dependencia local `com.codex.unity-vr-bridge` en su `Packages/manifest.json`. Las herramientas que solo usan batchmode pueden trabajar sin esa integracion live.
+
 Las tools del bridge como `unity_vr_run_bridge_report`, `unity_vr_scene_inspect`, mutaciones de escena y tools de prefab ahora intentan usar primero ese canal live del Editor. Si no esta disponible, vuelven a `batchmode` automaticamente.
 
 Flujo recomendado para usar el Editor live:
@@ -147,6 +149,20 @@ Flujo recomendado para usar el Editor live:
 5. si `liveAvailable` es `true`, las tools del bridge ya entraran por el Editor abierto
 
 Si `liveAvailable` es `false`, el MCP seguira funcionando por `batchmode` como fallback.
+
+### Ciclo de ejecucion live
+
+Para iterar logica, scripts y comportamiento VR dentro del Editor abierto:
+
+1. `unity_vr_editor_status` consulta Play Mode, compilacion y escenas abiertas.
+2. `unity_vr_save_open_scenes` guarda las escenas abiertas que ya tienen ruta de asset.
+3. `unity_vr_editor_control` con `play`, `pause`, `resume` o `stop` controla la ejecucion.
+
+El control y guardado de escenas abiertas exigen `liveAvailable=true`. No tienen fallback a batchmode para evitar probar o guardar un proceso temporal distinto al Editor que el usuario esta viendo.
+
+### Build Settings de escenas
+
+`unity_vr_inspect_build_settings` devuelve las escenas configuradas para build con orden y estado. `unity_vr_set_build_scene` permite agregar o actualizar una escena, cambiar si queda habilitada o quitarla. Para VR, usa estas tools despues de crear la escena inicial para asegurar que el APK arranque en la escena correcta.
 
 ## Herramientas disponibles
 
@@ -636,6 +652,38 @@ Soporta:
 - `maxDiagnostics`
 - `timeoutMs`
 
+### `unity_run_tests`
+
+Ejecuta Unity Test Runner en batchmode y devuelve resultados NUnit estructurados. Usa `testPlatform: editmode` para pruebas de logica y herramientas de Editor, o `playmode` para pruebas que requieren ejecucion.
+
+Opcionalmente acepta `testFilter` para ejecutar un fixture, namespace o prueba puntual. La herramienta requiere que el proyecto no este abierto en una sesion live de Unity, porque el Test Runner crea su propio proceso batchmode.
+
+### Desarrollo live: scripts y assets
+
+Con el bridge instalado, estas herramientas priorizan el Unity Editor abierto y solo usan `batchmode` si no hay una sesion live disponible:
+
+- `unity_vr_write_csharp_script`: crea o actualiza un `.cs` y lo importa de forma sincronica en Unity.
+- `unity_patch_text_asset`: cambia texto exacto de forma protegida por un conteo esperado de coincidencias.
+- `unity_vr_patch_csharp_script`: aplica el mismo parche seguro a un script existente y lo importa en Unity.
+- `unity_vr_duplicate_asset`: duplica un asset mediante `AssetDatabase` y genera un GUID nuevo.
+- `unity_vr_move_asset`: mueve o renombra un asset preservando su GUID y las referencias serializadas.
+- `unity_vr_create_asset_folder`: crea una carpeta bajo `Assets/`, incluidos padres faltantes, sin copiar archivos manualmente.
+- `unity_vr_delete_asset`: elimina un asset individual mediante `AssetDatabase`; requiere `confirmDelete: true` y rechaza carpetas para evitar borrados recursivos.
+- `unity_vr_inspect_asset_dependencies`: devuelve dependencias reales resueltas por `AssetDatabase`, directas o recursivas, antes de mover o eliminar un asset.
+- `unity_vr_refresh_assets`: reimporta scripts, prefabs, materiales u otros assets bajo `Assets/` mediante `AssetDatabase`.
+- `unity_vr_compilation_status`: devuelve `isCompiling`, `isUpdating` y los errores o warnings capturados por el bridge en las compilaciones de la sesion actual del Editor.
+- `unity_vr_editor_console`: lee los mensajes recientes del Console, con severidad, archivo, linea y stack trace opcional. Es la herramienta de diagnostico para errores de ejecucion que no son errores de compilacion.
+
+Flujo recomendado despues de cambiar logica por lenguaje natural:
+
+1. `unity_vr_write_csharp_script`, `unity_vr_patch_csharp_script` o `unity_write_text_asset`
+2. `unity_vr_refresh_assets` si se modificaron varios archivos
+3. `unity_vr_compilation_status`
+4. `unity_vr_editor_console` para revisar errores de ejecucion, referencias faltantes o excepciones
+5. si no hay errores, `unity_vr_scene_attach_script_component` o las tools de propiedades de escena
+
+Si `isCompiling` es `true`, vuelve a consultar `unity_vr_compilation_status` cuando termine. Los diagnosticos se actualizan cuando Unity finaliza la compilacion de cada assembly.
+
 ### `unity_vr_install_bridge`
 
 Registra el bridge editorial como paquete local compartido para el proyecto Unity.
@@ -820,6 +868,17 @@ Soporta:
 - `frameRate`
 - `overwriteExisting`
 
+### Edicion de AnimationClip
+
+Las siguientes tools trabajan con clips existentes mediante el Editor live y no requieren abrir una escena:
+
+- `unity_vr_animation_inspect_clip`: lista curvas float, curvas de referencias de objeto, keyframes y eventos.
+- `unity_vr_animation_set_float_curve`: reemplaza una curva completa. Para transform usa `Transform` y propiedades como `m_LocalPosition.y`, `m_LocalScale.x` o `m_LocalRotation.w`.
+- `unity_vr_animation_set_object_reference_curve`: anima referencias a assets, por ejemplo `SpriteRenderer.m_Sprite` o una propiedad de material serializada. Un keyframe sin `assetPath` escribe una referencia nula.
+- `unity_vr_animation_add_event`: agrega un evento que Unity invoca sobre un componente del GameObject animado.
+
+Ejemplo conceptual para hacer subir un objeto durante un segundo: una curva con `bindingPath` vacio, `componentType: Transform`, `propertyName: m_LocalPosition.y` y keyframes `(0, 0)` y `(1, 1)`.
+
 ### `unity_vr_scene_create_animator_controller`
 
 Crea un asset `AnimatorController` y asegura un estado base por defecto.
@@ -851,6 +910,14 @@ Soporta:
 
 - `objectPath`
 - `animatorControllerAssetPath`
+
+### `unity_vr_scene_remove_animator_state`
+
+Elimina un estado existente. El bridge rechaza eliminar el unico estado y, si se elimina el estado por defecto, asigna automaticamente el siguiente estado disponible como `defaultState`.
+
+### `unity_vr_scene_remove_animator_parameter`
+
+Elimina un parametro existente. Revisa despues las transiciones que lo usaban, porque Unity no reescribe esas condiciones de forma semantica.
 
 ### `unity_vr_inspect_animator_controller_asset`
 
@@ -900,6 +967,10 @@ Soporta:
 - `mute`
 - `solo`
 - `conditions[]` con `parameterName`, `conditionMode` y `threshold`
+
+### `unity_vr_scene_remove_animator_transition`
+
+Elimina una transicion entre estados o `Any State`. Si existen varias con el mismo destino, usa `transitionIndex` para seleccionar la coincidencia empezando en cero.
 
 ### `unity_vr_scene_create_input_action_manager`
 
@@ -1357,6 +1428,12 @@ Conecta un canvas world-space a la `Main Camera` de la escena e intenta asegurar
 ### `unity_vr_scene_create_xr_grab_interactable`
 
 Configura un objeto existente como `XRGrabInteractable`.
+
+### `unity_vr_scene_configure_two_hand_grab`
+
+Aplica el patron estable de manipulacion XR a un objeto existente: `Rigidbody` cinematico sin gravedad, `XRGrabInteractable` en seleccion multiple sin transformers por defecto y un componente de escala a dos manos. Por defecto busca `PatientAR.XRTwoHandScale`, por lo que el proyecto debe tener ese script o se debe indicar `twoHandScaleComponentType`.
+
+El patron habilita mover y rotar con una mano, trasladar y escalar con dos manos, y usa escala minima `0.2`, maxima `3`, con suavizado de posicion y rotacion `20`, y de escala `15`.
 
 Intenta asegurar:
 
